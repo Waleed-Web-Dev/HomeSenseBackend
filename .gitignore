@@ -12,3 +12,4 @@ venv/
 # Secrets & Uploads
 .env
 uploads/
+app/aiFirebaseCredential.json

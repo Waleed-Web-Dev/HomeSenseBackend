@@ -11,6 +11,9 @@ async def save_fcm_token(
     payload: dict,  # {"fcm_token": "..."}
     current_user: User = Depends(get_current_user)
 ):
-    current_user.fcm_token = payload.get("fcm_token")
+    token = payload.get("fcm_token")
+    if not token:
+        raise HTTPException(status_code = 400, detail = "fcm token is required")
+    current_user.fcm_token = token
     await current_user.save()
     return {"status": "token_registered"}
