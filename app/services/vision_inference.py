@@ -4,10 +4,11 @@ import torch
 import torch.nn as nn
 import torchvision.transforms as transforms
 from torchvision.models import mobilenet_v3_large, MobileNet_V3_Large_Weights
-from PIL import Image
+from PIL import Image, ImageOps
 import json
 import numpy as np
 import onnxruntime as ort
+from pathlib import Path
 
 # Dictionary holding your global loaded model
 ml_models = {}
@@ -16,13 +17,14 @@ vision_state = {
     "species_labels": {}
 }
 
+WEIGHTS_DIR = Path(__file__).resolve().parent.parent.parent / "ml_weights"
+CONFIDENCE_THRESHOLD = 0.65
 
-# Must match the exact index order your model was trained on
-CLASS_MAPPING = {
-    0: {"species_id": "sp_monstera_del", "common": "Swiss Cheese Plant", "scientific": "Monstera deliciosa"},
-    1: {"species_id": "sp_monstera_adan", "common": "Monkey Mask", "scientific": "Monstera adansonii"},
-    2: {"species_id": "sp_snake_plant", "common": "Snake Plant", "scientific": "Dracaena trifasciata"},
-}
+
+
+
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 vision_state = {
     "species_session": None,
@@ -64,33 +66,29 @@ DISEASE_TREATMENTS = {
         "treatment": "Check top 2 inches of soil before watering again. If soil is dry and roots are healthy, apply half-strength balanced NPK fertilizer on the next cycle."
     }
 }
-
-CONFIDENCE_THRESHOLD = 0.75
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def load_plant_model(weights_path: str = "ml_weights/plant_species_mobilenet.pth"):
-    """Loads the CNN architecture and weights into memory ONCE at server startup."""
-    num_classes = len(CLASS_MAPPING)
+def init_species_model(
+    onnx_path: Path = WEIGHTS_DIR / "mobilenetv3_45_best.onnx",
+    labels_path: Path = WEIGHTS_DIR / "labels_45.json",
+):
+    """Loads your trained 47-class ONNX species model into memory at startup."""
+    if not os.path.exists(onnx_path) or not os.path.exists(labels_path):
+        print(f"WARNING: {onnx_path} or {labels_path} not found!")
+        return
 
-    # 1. Initialize the MobileNetV3 architecture
-    model = mobilenet_v3_large(weights=MobileNet_V3_Large_Weights.DEFAULT)
+    sess_options = ort.SessionOptions()
+    sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-    # 2. Replace the final classification head to match your number of plant species
-    in_features = model.classifier[3].in_features
-    model.classifier[3] = nn.Linear(in_features, num_classes)
-
-    # 3. Load your custom trained weights (if the file exists)
-    if os.path.exists(weights_path):
-        state_dict = torch.load(weights_path, map_location=DEVICE)
-        model.load_state_dict(state_dict)
-        print(f"Loaded custom plant model weights from {weights_path}")
-    else:
-        print("WARNING: Custom .pth file not found. Running with base weights for testing!")
-
-    model.to(DEVICE)
-    model.eval()  # CRITICAL: Freeze dropout & batchnorm layers for inference
-    return model
+    vision_state["species_session"] = ort.InferenceSession(
+        str(onnx_path),
+        sess_options=sess_options,
+        providers=["CPUExecutionProvider"],
+    )
+    with open(labels_path, "r", encoding="utf-8") as f:
+        vision_state["species_labels"] = json.load(f)
+    print(f"Model 1 (47-Class Species ONNX) loaded successfully ({len(vision_state['species_labels'])} classes)!")
 
 
 def predict_plant_species(image_bytes: bytes, model: nn.Module) -> dict:
@@ -130,62 +128,53 @@ def predict_plant_species(image_bytes: bytes, model: nn.Module) -> dict:
         return {"status": "ambiguous", "candidates": candidates}
 
 
-def init_species_model(
-        onnx_path: str = "ml_weights/species_mobilenetv3.onnx",
-        labels_path: str = "ml_weights/species_labels.json"
-):
-    if not os.path.exists(onnx_path) or not os.path.exists(labels_path):
-        print(f"WARNING: {onnx_path} not found yet. Running in fallback mode until placed in ml_weights/.")
-        return
-
-    sess_options = ort.SessionOptions()
-    sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-
-    vision_state["species_session"] = ort.InferenceSession(
-        onnx_path,
-        sess_options=sess_options,
-        providers=["CPUExecutionProvider"]
-    )
-    with open(labels_path, "r") as f:
-        vision_state["species_labels"] = json.load(f)
-    print("Model 1 (Species ONNX) loaded successfully!")
 
 
-def _softmax(x: np.ndarray) -> np.ndarray:
+def softmax(x: np.ndarray) -> np.ndarray:
     e_x = np.exp(x - np.max(x))
     return e_x / e_x.sum(axis=-1, keepdims=True)
 
 
+def preprocess_image(image_bytes: bytes) -> tuple[np.ndarray, float]:
+    """224x224 preprocessing + EXIF rotation fix + canopy greenness ratio."""
+    image = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
+    image = image.resize((224, 224), Image.BILINEAR)
+    img_array = np.array(image, dtype=np.float32) / 255.0
+
+    r, g, b = img_array[:, :, 0], img_array[:, :, 1], img_array[:, :, 2]
+    green_mask = (g > r * 1.05) & (g > b * 1.05) & (g > 0.15)
+    greenness_score = round(float(np.mean(green_mask)) * 100, 1)
+
+    norm_array = (img_array - IMAGENET_MEAN) / IMAGENET_STD
+    tensor = np.transpose(norm_array, (2, 0, 1))[np.newaxis, ...]
+    return tensor, greenness_score
+
+
 def run_species_inference(image_bytes: bytes) -> list[dict]:
-    """Returns Top-3 [{species_id, confidence}] sorted highest to lowest."""
-    session = vision_state["species_session"]
-    id2label = vision_state["species_labels"]
+    """Runs ONNX inference using your trained 47-class species_mobilenetv3.onnx."""
+    session = vision_state.get("species_session")
+    id2label = vision_state.get("species_labels")
+    if session is None or not id2label:
+        raise RuntimeError("Species ONNX model is not loaded in vision_state.")
 
-    # Fallback if .onnx file hasn't been copied into ml_weights/ yet
-    if session is None:
-        return [
-            {"species_id": "sp_calathea", "confidence": 0.52},
-            {"species_id": "sp_calathea_lanc", "confidence": 0.34},
-            {"species_id": "sp_peace_lily", "confidence": 0.14}
-        ]
-
-    # Preprocess image: Resize -> Normalize -> NCHW tensor
-    image = Image.open(io.BytesIO(image_bytes)).convert("RGB").resize((224, 224))
-    img_arr = np.array(image, dtype=np.float32) / 255.0
-    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-    img_arr = (img_arr - mean) / std
-    input_tensor = np.transpose(img_arr, (2, 0, 1))[np.newaxis, ...]
-
-    # Run ONNX inference (~10ms)
-    logits = session.run(["logits"], {"pixel_values": input_tensor})[0][0]
-    probs = _softmax(logits)
+    input_tensor, _ = preprocess_image(image_bytes)
+    input_name = session.get_inputs()[0].name
+    output_name = session.get_outputs()[0].name
+    logits = session.run([output_name], {input_name: input_tensor})[0][0]
+    probs = softmax(logits)
 
     top_indices = np.argsort(probs)[::-1][:3]
-    return [
-        {"species_id": id2label[str(idx)], "confidence": round(float(probs[idx]), 4)}
-        for idx in top_indices
-    ]
+    results = []
+    for idx in top_indices:
+        label_entry = id2label[str(int(idx))]
+        # Handles both string labels ("sp_monstera_del") and dict labels
+        species_id = label_entry["species_id"] if isinstance(label_entry, dict) else label_entry
+        results.append({
+            "species_id": species_id,
+            "confidence": round(float(probs[idx]), 4),
+        })
+    return results
+
 
 def load_onnx_bundle(onnx_path: str, labels_path: str) -> dict:
     """Loads an ONNX Runtime session and its corresponding JSON label map."""
@@ -204,21 +193,7 @@ def softmax(x: np.ndarray) -> np.ndarray:
     e_x = np.exp(x - np.max(x))
     return e_x / e_x.sum(axis=-1, keepdims=True)
 
-def preprocess_image(image_bytes: bytes) -> tuple[np.ndarray, float]:
-    """Preprocesses image for MobileNetV3 ONNX and computes canopy greenness ratio."""
-    image = Image.open(io.BytesIO(image_bytes)).convert("RGB").resize((224, 224))
-    img_array = np.array(image, dtype=np.float32) / 255.0
 
-    # Calculate Canopy Greenness Ratio (G > R and G > B pixels)
-    r, g, b = img_array[:, :, 0], img_array[:, :, 1], img_array[:, :, 2]
-    green_mask = (g > r * 1.05) & (g > b * 1.05) & (g > 0.15)
-    greenness_score = round(float(np.mean(green_mask)) * 100, 1)
-
-    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-    norm_array = (img_array - mean) / std
-    tensor = np.transpose(norm_array, (2, 0, 1))[np.newaxis, ...]
-    return tensor, greenness_score
 
 
 def disease_inference(image_bytes: bytes, species_id_or_bundle=None) -> dict:
