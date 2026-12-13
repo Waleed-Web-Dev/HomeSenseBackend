@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from app.services.notifier import check_and_send_plant_reminders
-
+from app.routers import notification
 
 
 #____________________________________
@@ -72,6 +72,8 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(plants.router)
+
+app.include_router(notification.router)
 @app.get("/")
 async def health_check():
     return {"status": "online", "database": "MongoDB", "message": "FloraTwin AI API is running"}

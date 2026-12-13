@@ -136,17 +136,40 @@ def softmax(x: np.ndarray) -> np.ndarray:
 
 
 def preprocess_image(image_bytes: bytes) -> tuple[np.ndarray, float]:
-    """224x224 preprocessing + EXIF rotation fix + canopy greenness ratio."""
+    """224x224 preprocessing (PyTorch match) + EXIF rotation fix + canopy greenness ratio."""
     image = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
-    image = image.resize((224, 224), Image.BILINEAR)
+
+    # 1. Resize the shortest edge to 256 while maintaining aspect ratio
+    w, h = image.size
+    if w < h:
+        new_w = 256
+        new_h = int(256 * h / w)
+    else:
+        new_h = 256
+        new_w = int(256 * w / h)
+
+    # Use Image.Resampling.BILINEAR for newer PIL versions
+    image = image.resize((new_w, new_h), getattr(Image, 'Resampling', Image).BILINEAR)
+
+    # 2. CenterCrop to 224x224
+    left = (new_w - 224) / 2
+    top = (new_h - 224) / 2
+    right = (new_w + 224) / 2
+    bottom = (new_h + 224) / 2
+    image = image.crop((left, top, right, bottom))
+
+    # Convert to array
     img_array = np.array(image, dtype=np.float32) / 255.0
 
+    # Greenness Mask (unchanged)
     r, g, b = img_array[:, :, 0], img_array[:, :, 1], img_array[:, :, 2]
     green_mask = (g > r * 1.05) & (g > b * 1.05) & (g > 0.15)
     greenness_score = round(float(np.mean(green_mask)) * 100, 1)
 
+    # 3. Normalize and format for ONNX
     norm_array = (img_array - IMAGENET_MEAN) / IMAGENET_STD
     tensor = np.transpose(norm_array, (2, 0, 1))[np.newaxis, ...]
+
     return tensor, greenness_score
 
 
