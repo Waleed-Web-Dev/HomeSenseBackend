@@ -56,3 +56,14 @@ async def update_onboarding_context(
 @router.get("/me", response_model=UserResponse)
 async def get_my_profile(current_user: User = Depends(get_current_user)):
     return current_user
+
+@router.patch("/onboarding", response_model=UserResponse)
+async def update_user_onboarding(
+    payload: UserOnboardingUpdate,
+    current_user: User = Depends(get_current_user),
+):
+    update_data = payload.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(current_user, field, value)
+    await current_user.save()
+    return current_user

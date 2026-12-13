@@ -3,6 +3,9 @@ import uuid
 from datetime import datetime, timedelta
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.concurrency import run_in_threadpool
+from datetime import datetime, timedelta, timezone
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from app.schemas.models import (
     SpeciesCatalog,
     UserPlant,
@@ -330,3 +333,42 @@ async def diagnose_plant_health(
         advice=full_advice,
         healthy=is_healthy,
     )
+
+class CompleteTaskRequest(BaseModel):
+    action_type: str  # "WATER" | "NUTRITION"
+    notes: str | None = None
+
+@router.post("/{plant_id}/complete-task")
+async def complete_plant_task(
+    plant_id: str,
+    payload: CompleteTaskRequest,
+    current_user: User = Depends(get_current_user),
+):
+    plant = await UserPlant.get(plant_id)
+    if not plant or str(plant.user_id) != str(current_user.id):
+        raise HTTPException(status_code=404, detail="Plant not found")
+
+    now = datetime.now(timezone.utc)
+    action = payload.action_type.upper()
+
+    if action == "WATER":
+        interval_days = getattr(plant, "water_interval_days", 7) or 7
+        plant.next_water_date = now + timedelta(days=interval_days)
+        log_note = payload.notes or "Watered plant"
+    elif action == "NUTRITION":
+        interval_days = getattr(plant, "nutrition_interval_days", 30) or 30
+        plant.next_nutrition_date = now + timedelta(days=interval_days)
+        log_note = payload.notes or "Applied liquid fertilizer"
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported action_type")
+
+    plant.history_logs.insert(
+        0,
+        {
+            "timestamp": now.isoformat(),
+            "action": action,
+            "notes": log_note,
+        },
+    )
+    await plant.save()
+    return plant
