@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from app.routers import weather
 
 from app.database import init_db
 from app.routers import auth, notification, plants
@@ -101,6 +102,7 @@ app.include_router(auth.router)
 app.include_router(plants.router)
 app.include_router(notification.router)
 
+app.include_router(weather.router)
 
 @app.get("/")
 async def health_check():
