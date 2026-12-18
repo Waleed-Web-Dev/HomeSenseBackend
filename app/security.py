@@ -6,6 +6,10 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from beanie import PydanticObjectId
 from app.schemas.models import User
+from functools import lru_cache
+import hvac
+from hvac.exceptions import VaultError
+
 
 SECRET_KEY = os.getenv("SECRET_KEY", "dev_secret_key")
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
@@ -48,3 +52,42 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
     if user is None:
         raise credentials_exception
     return user
+
+
+
+
+
+
+class SecretManager:
+    def __init__(self) -> None:
+        self.vault_addr = os.getenv("VAULT_ADDR", "http://127.0.0.1:8200")
+        self.vault_token = os.environ["VAULT_TOKEN"]
+        self.mount_point = os.getenv("VAULT_MOUNT_POINT", "secret")
+        self.secret_path = os.getenv("VAULT_SECRET_PATH", "aiProj")
+
+        self.client = hvac.Client(url=self.vault_addr, token=self.vault_token)
+
+    def get_backend_secrets(self) -> dict[str, str]:
+        try:
+            if not self.client.is_authenticated():
+                raise RuntimeError("Vault authentication failed: invalid or expired VAULT_TOKEN.")
+
+            secret_response = self.client.secrets.kv.v2.read_secret_version(
+                mount_point=self.mount_point,
+                path=self.secret_path,
+            )
+            return secret_response["data"]["data"]
+        except VaultError as exc:
+            raise RuntimeError(f"Failed to retrieve secrets from Vault: {exc}") from exc
+
+
+@lru_cache(maxsize=1)
+def get_secrets() -> dict[str, str]:
+    """Fetch and cache backend secrets from HashiCorp Vault."""
+    return SecretManager().get_backend_secrets()
+
+
+def refresh_secrets() -> dict[str, str]:
+    """Clear the cached secrets and re-fetch from Vault (useful after key rotation)."""
+    get_secrets.cache_clear()
+    return get_secrets()
