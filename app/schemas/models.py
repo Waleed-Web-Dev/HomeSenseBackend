@@ -62,6 +62,31 @@ class NotificationPrefs(BaseModel):
     recovery_mode_alerts: bool = True
     relocation_alerts: bool = True
 
+#
+# class User(Document):
+#     full_name: str
+#     email: Indexed(EmailStr, unique=True)
+#     hashed_password: str
+#     fcm_token: Optional[str] = None
+#     notification_prefs: Dict[str, Any] = Field(
+#         default_factory=lambda: dict(DEFAULT_NOTIFICATION_PREFS)
+#     )
+#
+#     # Environmental & Safety Context
+#     gps_lat: Optional[float] = None
+#     gps_lon: Optional[float] = None
+#     city_name: Optional[str] = None
+#     has_pets: bool = False
+#     has_children: bool = False
+#     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+#
+#     @field_validator("notification_prefs", mode="before")
+#     @classmethod
+#     def _coerce_notification_prefs(cls, value: Any) -> Dict[str, Any]:
+#         return normalize_notification_prefs(value)
+#
+#     class Settings:
+#         name = "users"  # MongoDB Collection name
 
 class User(Document):
     full_name: str
@@ -71,14 +96,30 @@ class User(Document):
     notification_prefs: Dict[str, Any] = Field(
         default_factory=lambda: dict(DEFAULT_NOTIFICATION_PREFS)
     )
+    mfa_enabled: bool = False
+    mfa_secret_enc: Optional[str] = None  # Base64 AES-256-GCM encrypted TOTP secret
 
     # Environmental & Safety Context
-    gps_lat: Optional[float] = None
-    gps_lon: Optional[float] = None
+    # gps_lat: Optional[float] = None
+    # gps_lon: Optional[float] = None
+    gps_enc: Optional[str] = None
     city_name: Optional[str] = None
     has_pets: bool = False
     has_children: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    # --- Access control ---
+    role: str = "user"  # "user" | "admin"
+
+    # --- Multi-factor authentication (TOTP) ---
+    mfa_enabled: bool = False
+    mfa_secret_enc: Optional[str] = None  # Fernet-encrypted base32 secret
+    mfa_backup_code_hashes: List[str] = Field(default_factory=list)
+    mfa_last_used_step: Optional[int] = None  # TOTP replay protection
+
+    # --- Brute-force protection ---
+    failed_login_count: int = 0
+    locked_until: Optional[datetime] = None
 
     @field_validator("notification_prefs", mode="before")
     @classmethod
@@ -166,8 +207,9 @@ class ConfirmPlantRequest(BaseModel):
     pot_size_inches: float
     current_room: str
     temp_image_path: str
-    gps_lat: Optional[float] = None
-    gps_lon: Optional[float] = None
+    # gps_lat: Optional[float] = None
+    # gps_lon: Optional[float] = None
+    gps_enc: Optional[str] = None
 
 
 class HistoryLogEntry(BaseModel):
@@ -180,3 +222,7 @@ class HistoryLogEntry(BaseModel):
     health_status_assigned: Optional[str] = None
     treatment_recommended: Optional[str] = None
     notes: Optional[str] = None
+
+class GPSInput(BaseModel):
+    gps_lat: Optional[float] = Field(None, ge=-90.0, le=90.0)
+    gps_lon: Optional[float] = Field(None, ge=-180.0, le=180.0)

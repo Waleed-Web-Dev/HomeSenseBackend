@@ -9,6 +9,10 @@ from app.schemas.models import User
 from functools import lru_cache
 import hvac
 from hvac.exceptions import VaultError
+from azure.core.exceptions import AzureError
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+
 
 
 SECRET_KEY = os.getenv("SECRET_KEY", "dev_secret_key")
@@ -58,36 +62,73 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
 
 
 
+# class SecretManager:
+#     def __init__(self) -> None:
+#         self.vault_addr = os.getenv("VAULT_ADDR", "http://127.0.0.1:8200")
+#         self.vault_token = os.environ["VAULT_TOKEN"]
+#         self.mount_point = os.getenv("VAULT_MOUNT_POINT", "secret")
+#         self.secret_path = os.getenv("VAULT_SECRET_PATH", "aiProj")
+#
+#         self.client = hvac.Client(url=self.vault_addr, token=self.vault_token)
+#
+#     def get_backend_secrets(self) -> dict[str, str]:
+#         try:
+#             if not self.client.is_authenticated():
+#                 raise RuntimeError("Vault authentication failed: invalid or expired VAULT_TOKEN.")
+#
+#             secret_response = self.client.secrets.kv.v2.read_secret_version(
+#                 mount_point=self.mount_point,
+#                 path=self.secret_path,
+#             )
+#             return secret_response["data"]["data"]
+#         except VaultError as exc:
+#             raise RuntimeError(f"Failed to retrieve secrets from Vault: {exc}") from exc
+#
+#
+# @lru_cache(maxsize=1)
+# def get_secrets() -> dict[str, str]:
+#     """Fetch and cache backend secrets from HashiCorp Vault."""
+#     return SecretManager().get_backend_secrets()
+#
+#
+# def refresh_secrets() -> dict[str, str]:
+#     """Clear the cached secrets and re-fetch from Vault (useful after key rotation)."""
+#     get_secrets.cache_clear()
+#     return get_secrets()
+
+
+SECRET_NAMES = [
+    "OWM-API-KEY",
+    "MONGODB-URL",
+    "SECRET-KEY",
+    "AES-MASTER-KEY",
+]
+
 class SecretManager:
     def __init__(self) -> None:
-        self.vault_addr = os.getenv("VAULT_ADDR", "http://127.0.0.1:8200")
-        self.vault_token = os.environ["VAULT_TOKEN"]
-        self.mount_point = os.getenv("VAULT_MOUNT_POINT", "secret")
-        self.secret_path = os.getenv("VAULT_SECRET_PATH", "aiProj")
-
-        self.client = hvac.Client(url=self.vault_addr, token=self.vault_token)
+        vault_name = os.getenv("AZURE_KEY_VAULT_NAME", "floratwin-kv-prod")
+        self.vault_url = f"https://{vault_name}.vault.azure.net"
+        self.credential = DefaultAzureCredential()
+        self.client = SecretClient(vault_url=self.vault_url, credential=self.credential)
 
     def get_backend_secrets(self) -> dict[str, str]:
         try:
-            if not self.client.is_authenticated():
-                raise RuntimeError("Vault authentication failed: invalid or expired VAULT_TOKEN.")
-
-            secret_response = self.client.secrets.kv.v2.read_secret_version(
-                mount_point=self.mount_point,
-                path=self.secret_path,
-            )
-            return secret_response["data"]["data"]
-        except VaultError as exc:
-            raise RuntimeError(f"Failed to retrieve secrets from Vault: {exc}") from exc
-
+            secrets: dict[str, str] = {}
+            for name in SECRET_NAMES:
+                secret = self.client.get_secret(name)
+                env_key = name.replace("-", "_")
+                if secret.value is not None:
+                    secrets[env_key] = secret.value
+            return secrets
+        except AzureError as exc:
+            raise RuntimeError(f"Failed to retrieve secrets from Azure Key Vault: {exc}") from exc
 
 @lru_cache(maxsize=1)
 def get_secrets() -> dict[str, str]:
-    """Fetch and cache backend secrets from HashiCorp Vault."""
+    """Fetch and cache backend secrets from Azure Key Vault."""
     return SecretManager().get_backend_secrets()
 
-
 def refresh_secrets() -> dict[str, str]:
-    """Clear the cached secrets and re-fetch from Vault (useful after key rotation)."""
+    """Clear the cached secrets and re-fetch from Azure Key Vault."""
     get_secrets.cache_clear()
     return get_secrets()
