@@ -1,0 +1,9 @@
+# HomeSense / FloraTwin AI — Nightly Encrypted Off-Site Backup Cron Schedule
+# Install to /etc/cron.d/homesense-backup (chmod 644, owned by root)
+# Runs every night at 02:00 UTC with locked execution.
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+CRON_TZ=UTC
+
+0 2 * * * root /opt/homesense/HomeSenseBackend/deploy/backup/run-nightly-backup.sh
