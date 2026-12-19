@@ -13,3 +13,4 @@ venv/
 .env
 uploads/
 app/aiFirebaseCredential.json
+app/keys/
