@@ -2,7 +2,7 @@ import base64
 import os
 import pyotp
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from app.core.secrets import get_secrets
+from app.security import get_secrets
 
 
 def _get_aes_key() -> bytes:
