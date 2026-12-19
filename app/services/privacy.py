@@ -1,5 +1,5 @@
 """Phase 3 privacy helpers: GPS truncation and image metadata stripping."""
-
+#Run pip install pillow-heif for photos taken from iphone for their pasring and stripping
 import io
 from typing import Optional
 
