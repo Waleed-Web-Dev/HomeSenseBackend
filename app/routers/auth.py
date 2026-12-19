@@ -45,6 +45,8 @@ from app.services.audit import audit_log
 router = APIRouter(prefix="/auth", tags=["Authentication & Onboarding"])
 
 
+
+
 @router.post("/signup", response_model=Token, status_code=status.HTTP_201_CREATED)
 async def register_user(user_data: UserCreate, request: Request):
     existing_user = await User.find_one(User.email == user_data.email)
