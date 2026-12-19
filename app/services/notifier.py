@@ -12,6 +12,7 @@ from beanie import PydanticObjectId
 from firebase_admin import credentials, messaging
 
 from app.schemas.models import User, UserPlant, normalize_notification_prefs
+from app.services.privacy import truncate_coord
 
 try:
     import httpx
@@ -161,6 +162,9 @@ async def fetch_openweather_data(
     if not api_key:
         logger.warning("OWM_API_KEY environment variable is not configured; skipping weather check.")
         return None
+
+    # Privacy: third-party weather API only ever sees ~1 km precision.
+    lat, lon = truncate_coord(lat), truncate_coord(lon)
 
     try:
         if httpx is not None:
