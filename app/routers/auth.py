@@ -38,6 +38,8 @@ from app.security import (
     verify_password,
     verify_totp,
 )
+from app.crypto import encrypt_gps
+from app.crypto import decrypt_gps
 from app.services.audit import audit_log
 
 router = APIRouter(prefix="/auth", tags=["Authentication & Onboarding"])
@@ -58,6 +60,7 @@ async def register_user(user_data: UserCreate, request: Request):
         city_name=user_data.city_name,
         has_pets=user_data.has_pets,
         has_children=user_data.has_children,
+        gps_enc=encrypt_gps(user_data.gps_lat, user_data.gps_lon),
     )
     await new_user.insert()
     await audit_log(
@@ -331,10 +334,17 @@ async def update_onboarding_context(
     return current_user
 
 
+# @router.get("/me", response_model=UserResponse)
+# async def get_my_profile(current_user: User = Depends(get_current_user)):
+#     return current_user
+
 @router.get("/me", response_model=UserResponse)
 async def get_my_profile(current_user: User = Depends(get_current_user)):
-    return current_user
-
+    lat, lon = decrypt_gps(current_user.gps_enc)
+    user_data = current_user.model_dump()
+    user_data["gps_lat"] = lat
+    user_data["gps_lon"] = lon
+    return user_data
 
 @router.patch("/onboarding", response_model=UserResponse)
 async def update_user_onboarding(

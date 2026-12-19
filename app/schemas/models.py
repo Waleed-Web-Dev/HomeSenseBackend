@@ -62,6 +62,31 @@ class NotificationPrefs(BaseModel):
     recovery_mode_alerts: bool = True
     relocation_alerts: bool = True
 
+#
+# class User(Document):
+#     full_name: str
+#     email: Indexed(EmailStr, unique=True)
+#     hashed_password: str
+#     fcm_token: Optional[str] = None
+#     notification_prefs: Dict[str, Any] = Field(
+#         default_factory=lambda: dict(DEFAULT_NOTIFICATION_PREFS)
+#     )
+#
+#     # Environmental & Safety Context
+#     gps_lat: Optional[float] = None
+#     gps_lon: Optional[float] = None
+#     city_name: Optional[str] = None
+#     has_pets: bool = False
+#     has_children: bool = False
+#     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+#
+#     @field_validator("notification_prefs", mode="before")
+#     @classmethod
+#     def _coerce_notification_prefs(cls, value: Any) -> Dict[str, Any]:
+#         return normalize_notification_prefs(value)
+#
+#     class Settings:
+#         name = "users"  # MongoDB Collection name
 
 class User(Document):
     full_name: str
@@ -71,12 +96,11 @@ class User(Document):
     notification_prefs: Dict[str, Any] = Field(
         default_factory=lambda: dict(DEFAULT_NOTIFICATION_PREFS)
     )
-    mfa_enabled: bool = False
-    mfa_secret_enc: Optional[str] = None  # Base64 AES-256-GCM encrypted TOTP secret
 
     # Environmental & Safety Context
-    gps_lat: Optional[float] = None
-    gps_lon: Optional[float] = None
+    # gps_lat: Optional[float] = None
+    # gps_lon: Optional[float] = None
+    gps_enc: Optional[str] = None
     city_name: Optional[str] = None
     has_pets: bool = False
     has_children: bool = False
@@ -228,8 +252,9 @@ class ConfirmPlantRequest(BaseModel):
     pot_size_inches: float = Field(..., gt=0.0, le=100.0)
     current_room: str = Field(..., min_length=1, max_length=60)
     temp_image_path: str = Field(..., min_length=1, max_length=300)
-    gps_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
-    gps_lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    # gps_lat: Optional[float] = None
+    # gps_lon: Optional[float] = None
+    gps_enc: Optional[str] = None
     # Optional solar geometry (validated ranges)
     window_azimuth_deg: Optional[float] = Field(default=None, ge=0.0, lt=360.0)
     sun_elevation_deg: Optional[float] = Field(default=None, ge=0.0, le=90.0)
@@ -263,3 +288,7 @@ class HistoryLogEntry(BaseModel):
     health_status_assigned: Optional[str] = None
     treatment_recommended: Optional[str] = None
     notes: Optional[str] = None
+
+class GPSInput(BaseModel):
+    gps_lat: Optional[float] = Field(None, ge=-90.0, le=90.0)
+    gps_lon: Optional[float] = Field(None, ge=-180.0, le=180.0)
