@@ -27,10 +27,44 @@ from azure.keyvault.secrets import SecretClient
 logger = logging.getLogger("homesense.security")
 
 
-SECRET_KEY = os.getenv("SECRET_KEY", "dev_secret_key")
-ALGORITHM = os.getenv("ALGORITHM", "HS256")
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 1440))
-MFA_CHALLENGE_EXPIRE_MINUTES = int(os.getenv("MFA_CHALLENGE_EXPIRE_MINUTES", 5))
+
+SECRET_NAMES = [
+    "AES-MASTER-KEY",
+    "MONGODB-URL",
+    "OWM-API-KEY",
+    "SECRET-KEY",
+]
+
+class SecretManager:
+    def __init__(self) -> None:
+        vault_name = os.getenv("AZURE_KEY_VAULT_NAME", "floratwin-kv-prod")
+        self.vault_url = f"https://{vault_name}.vault.azure.net"
+        self.credential = DefaultAzureCredential()
+        self.client = SecretClient(vault_url=self.vault_url, credential=self.credential)
+
+    def get_backend_secrets(self) -> dict[str, str]:
+        try:
+            secrets: dict[str, str] = {}
+            for name in SECRET_NAMES:
+                secret = self.client.get_secret(name)
+                env_key = name.replace("-", "_")
+                if secret.value is not None:
+                    secrets[env_key] = secret.value
+            return secrets
+        except AzureError as exc:
+            raise RuntimeError(f"Failed to retrieve secrets from Azure Key Vault: {exc}") from exc
+
+@lru_cache(maxsize=1)
+def get_secrets() -> dict[str, str]:
+    return SecretManager().get_backend_secrets()
+
+# Load secrets AFTER get_secrets() is defined
+_secrets = get_secrets()
+SECRET_KEY = _secrets["SECRET_KEY"]
+AES_MASTER_KEY = _secrets["AES_MASTER_KEY"]
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 1440
+
 
 # Brute-force protection
 MAX_FAILED_LOGINS = int(os.getenv("MAX_FAILED_LOGINS", 5))
@@ -338,48 +372,3 @@ def hash_backup_code(code: str) -> str:
 #     get_secrets.cache_clear()
 #     return get_secrets()
 
-
-SECRET_NAMES = [
-    "OWM-API-KEY",
-    "MONGODB-URL",
-    "SECRET-KEY",
-    "AES-MASTER-KEY",
-]
-
-class SecretManager:
-    def __init__(self) -> None:
-        vault_name = os.getenv("AZURE_KEY_VAULT_NAME", "floratwin-kv-prod")
-        self.vault_url = f"https://{vault_name}.vault.azure.net"
-        self.credential = DefaultAzureCredential()
-        self.client = SecretClient(vault_url=self.vault_url, credential=self.credential)
-
-    def get_backend_secrets(self) -> dict[str, str]:
-        try:
-            secrets: dict[str, str] = {}
-            for name in SECRET_NAMES:
-                secret = self.client.get_secret(name)
-                env_key = name.replace("-", "_")
-                if secret.value is not None:
-                    secrets[env_key] = secret.value
-            return secrets
-        except AzureError as exc:
-            raise RuntimeError(f"Failed to retrieve secrets from Azure Key Vault: {exc}") from exc
-
-@lru_cache(maxsize=1)
-def get_secrets() -> dict[str, str]:
-    """Fetch and cache backend secrets from Azure Key Vault."""
-    """Fetch and cache backend secrets from HashiCorp Vault."""
-    if not os.getenv("VAULT_TOKEN"):
-        return {
-            "MONGODB_URL": os.getenv("MONGODB_URL"),
-            "DATABASE_NAME": os.getenv("DATABASE_NAME", "floratwin_db"),
-            "OWM_API_KEY": os.getenv("OWM_API_KEY", ""),
-            "SECRET_KEY": os.getenv("SECRET_KEY"),
-            "ECDSA_PRIVATE_KEY_PEM": os.getenv("ECDSA_PRIVATE_KEY_PEM"),
-        }
-    return SecretManager().get_backend_secrets()
-
-def refresh_secrets() -> dict[str, str]:
-    """Clear the cached secrets and re-fetch from Azure Key Vault."""
-    get_secrets.cache_clear()
-    return get_secrets()

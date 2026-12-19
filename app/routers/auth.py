@@ -295,33 +295,40 @@ async def mfa_disable(
     return {"mfa_enabled": False}
 
 
+def _serialize_user_response(user: User) -> dict:
+    lat, lon = decrypt_gps(user.gps_enc)
+    user_data = user.model_dump()
+    user_data["gps_lat"] = lat
+    user_data["gps_lon"] = lon
+    return user_data
+
+
 def _apply_onboarding_updates(user: User, payload: UserOnboardingUpdate) -> None:
     update_data = payload.model_dump(exclude_unset=True)
     incoming_prefs = update_data.pop("notification_prefs", None)
+    incoming_lat = update_data.pop("gps_lat", None)
+    incoming_lon = update_data.pop("gps_lon", None)
 
     for field, value in update_data.items():
         setattr(user, field, value)
 
-    if incoming_prefs is not None:
-        merged_prefs = normalize_notification_prefs(user.notification_prefs)
-        normalized_incoming = normalize_notification_prefs(incoming_prefs)
-        # Only overlay keys that were explicitly supplied (or translated from legacy keys)
-        legacy_to_canonical = {
-            "mute_routine_watering": "remind_watering",
-            "relocation_alerts": "remind_seasonal",
-            "recovery_mode_alerts": "remind_recovery",
-            "nutrition_reminders": "remind_nutrition",
-            "health_checkup_prompts": "remind_checkup",
-        }
-        explicit_keys = set()
-        for key in incoming_prefs.keys():
-            explicit_keys.add(legacy_to_canonical.get(key, key))
+    if incoming_lat is not None and incoming_lon is not None:
+        user.gps_enc = encrypt_gps(incoming_lat, incoming_lon)
+        # Ensure plaintext fields stay cleared on the document if still defined on User
+        if hasattr(user, "gps_lat"):
+            user.gps_lat = None
+        if hasattr(user, "gps_lon"):
+            user.gps_lon = None
 
-        for key in explicit_keys:
-            if key in normalized_incoming:
-                merged_prefs[key] = normalized_incoming[key]
 
-        user.notification_prefs = merged_prefs
+# @router.put("/onboarding-context", response_model=UserResponse)
+# async def update_onboarding_context(
+#     context_data: UserOnboardingUpdate,
+#     current_user: User = Depends(get_current_user),
+# ):
+#     _apply_onboarding_updates(current_user, context_data)
+#     await current_user.save()
+#     return current_user
 
 
 @router.put("/onboarding-context", response_model=UserResponse)
@@ -331,7 +338,17 @@ async def update_onboarding_context(
 ):
     _apply_onboarding_updates(current_user, context_data)
     await current_user.save()
-    return current_user
+    return _serialize_user_response(current_user)
+
+
+@router.patch("/onboarding", response_model=UserResponse)
+async def update_user_onboarding(
+    payload: UserOnboardingUpdate,
+    current_user: User = Depends(get_current_user),
+):
+    _apply_onboarding_updates(current_user, payload)
+    await current_user.save()
+    return _serialize_user_response(current_user)
 
 
 # @router.get("/me", response_model=UserResponse)
@@ -346,14 +363,14 @@ async def get_my_profile(current_user: User = Depends(get_current_user)):
     user_data["gps_lon"] = lon
     return user_data
 
-@router.patch("/onboarding", response_model=UserResponse)
-async def update_user_onboarding(
-    payload: UserOnboardingUpdate,
-    current_user: User = Depends(get_current_user),
-):
-    _apply_onboarding_updates(current_user, payload)
-    await current_user.save()
-    return current_user
+# @router.patch("/onboarding", response_model=UserResponse)
+# async def update_user_onboarding(
+#     payload: UserOnboardingUpdate,
+#     current_user: User = Depends(get_current_user),
+# ):
+#     _apply_onboarding_updates(current_user, payload)
+#     await current_user.save()
+#     return current_user
 
 
 @router.post("/users/fcm-token")
