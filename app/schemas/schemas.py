@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.schemas.models import DEFAULT_NOTIFICATION_PREFS, normalize_notification_prefs
+from app.services.privacy import truncate_coord
 
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -30,6 +31,12 @@ class UserCreate(BaseModel):
     city_name: Optional[str] = Field(default=None, max_length=100)
     has_pets: bool = False
     has_children: bool = False
+
+    @field_validator("gps_lat", "gps_lon", mode="after")
+    @classmethod
+    def _truncate_gps(cls, value: Optional[float]) -> Optional[float]:
+        # Privacy: accept/store only ~1 km precision, whatever the client sent.
+        return truncate_coord(value)
 
     @field_validator("full_name")
     @classmethod
@@ -59,6 +66,12 @@ class UserOnboardingUpdate(BaseModel):
     has_pets: Optional[bool] = None
     has_children: Optional[bool] = None
     notification_prefs: Optional[Dict[str, Any]] = None
+
+    @field_validator("gps_lat", "gps_lon", mode="after")
+    @classmethod
+    def _truncate_gps(cls, value: Optional[float]) -> Optional[float]:
+        # Privacy: accept/store only ~1 km precision, whatever the client sent.
+        return truncate_coord(value)
 
     @field_validator("city_name")
     @classmethod

@@ -23,6 +23,7 @@ from app.security import get_current_user
 from app.services import integrity
 from app.services.audit import audit_log
 from app.services.disease_inference import disease_inference
+from app.services.privacy import strip_exif
 from app.services.vision_inference import CONFIDENCE_THRESHOLD, run_species_inference
 
 router = APIRouter(prefix="/plants", tags=["Plants"])
@@ -55,7 +56,12 @@ async def _read_validated_image(file: UploadFile) -> bytes:
         raise HTTPException(status_code=413, detail="Image is too large (max 10 MB).")
     if not data or not _looks_like_image(data):
         raise HTTPException(status_code=400, detail="File content is not a valid image.")
-    return data
+    try:
+        # Privacy: re-encode as a clean JPEG so no EXIF/GPS/device metadata is
+        # ever stored or passed to the AI models.
+        return await run_in_threadpool(strip_exif, data)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="File content is not a valid image.")
 
 
 def _user_upload_dir(user: User) -> str:
@@ -134,7 +140,7 @@ async def upload_and_identify_plant(
     current_user: User = Depends(get_current_user),
 ):
     image_bytes = await _read_validated_image(file)
-    ext = _safe_image_ext(file.filename)
+    ext = "jpg"  # strip_exif always re-encodes as JPEG
     temp_path = os.path.join(
         _user_upload_dir(current_user), f"{uuid.uuid4()}.{ext}"
     ).replace("\\", "/")
@@ -445,7 +451,7 @@ async def diagnose_plant_health(
     plant = await get_owned_plant(plant_id, current_user)
 
     image_bytes = await _read_validated_image(file)
-    ext = _safe_image_ext(file.filename)
+    ext = "jpg"  # strip_exif always re-encodes as JPEG
     checkup_path = os.path.join(
         _user_upload_dir(current_user), f"checkup_{uuid.uuid4()}.{ext}"
     ).replace("\\", "/")
