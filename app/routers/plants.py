@@ -5,9 +5,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from beanie import PydanticObjectId
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.models import (
     CandidatePlant,
@@ -17,7 +18,10 @@ from app.schemas.models import (
     User,
     UserPlant,
 )
+from app.schemas.schemas import PlacementUpdate, validate_room_name
 from app.security import get_current_user
+from app.services import integrity
+from app.services.audit import audit_log
 from app.services.disease_inference import disease_inference
 from app.services.vision_inference import CONFIDENCE_THRESHOLD, run_species_inference
 
@@ -27,6 +31,71 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
 ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic", "heif", "gif"}
+
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _looks_like_image(data: bytes) -> bool:
+    """Check magic bytes so a renamed non-image cannot be stored."""
+    return (
+        data.startswith(b"\xff\xd8\xff")  # JPEG
+        or data.startswith(b"\x89PNG\r\n\x1a\n")  # PNG
+        or data.startswith((b"GIF87a", b"GIF89a"))  # GIF
+        or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")  # WEBP
+        or data[4:8] == b"ftyp"  # HEIC / HEIF
+    )
+
+
+async def _read_validated_image(file: UploadFile) -> bytes:
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="File must be an image.")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Image is too large (max 10 MB).")
+    if not data or not _looks_like_image(data):
+        raise HTTPException(status_code=400, detail="File content is not a valid image.")
+    return data
+
+
+def _user_upload_dir(user: User) -> str:
+    """Each user's photos live in their own folder: uploads/plants/<user_id>/"""
+    path = os.path.join(UPLOAD_DIR, str(user.id)).replace("\\", "/")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _is_inside(path: str, directory: str) -> bool:
+    real_path = os.path.realpath(path)
+    real_dir = os.path.realpath(directory)
+    return real_path == real_dir or real_path.startswith(real_dir + os.sep)
+
+
+def _require_owned_upload(temp_path: str, user: User) -> str:
+    """BOLA guard: a client may only attach an image THEY uploaded."""
+    normalized = temp_path.replace("\\", "/")
+    if not _is_inside(normalized, os.path.join(UPLOAD_DIR, str(user.id))) or not os.path.isfile(
+        normalized
+    ):
+        raise HTTPException(status_code=400, detail="Invalid or unknown image reference.")
+    return normalized
+
+
+async def get_owned_plant(plant_id: str, user: User) -> UserPlant:
+    """Load a plant only if it belongs to ``user``. Same 404 for missing and foreign
+    plants so object IDs cannot be probed."""
+    try:
+        oid = PydanticObjectId(plant_id)
+    except Exception:
+        raise HTTPException(status_code=404, detail="Plant not found")
+    plant = await UserPlant.get(oid)
+    if not plant or str(plant.user_id) != str(user.id):
+        await audit_log(
+            "PLANT_ACCESS_DENIED", actor=user, resource_type="plant",
+            resource_id=str(plant_id), outcome="denied",
+        )
+        raise HTTPException(status_code=404, detail="Plant not found")
+    return plant
 
 
 def _safe_image_ext(filename: Optional[str]) -> str:
@@ -46,6 +115,11 @@ def serialize_plant(plant: UserPlant) -> Dict[str, Any]:
     data["plant_id"] = plant_id_str
     data.pop("id", None)
 
+    # Safety-critical flags: verified against the ECDSA signature, fail-closed
+    data.update(integrity.resolve_safety(plant, owner_user_id=plant.user_id))
+    for internal in ("safety_sha256", "safety_signature", "safety_key_id"):
+        data.pop(internal, None)
+
     if not isinstance(data.get("placement"), dict):
         data["placement"] = {}
     if not data.get("current_room"):
@@ -55,13 +129,15 @@ def serialize_plant(plant: UserPlant) -> Dict[str, Any]:
 
 
 @router.post("/upload-identify", response_model=IdentificationResponse)
-async def upload_and_identify_plant(file: UploadFile = File(...)):
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="File must be an image.")
-
-    image_bytes = await file.read()
+async def upload_and_identify_plant(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+):
+    image_bytes = await _read_validated_image(file)
     ext = _safe_image_ext(file.filename)
-    temp_path = os.path.join(UPLOAD_DIR, f"{uuid.uuid4()}.{ext}").replace("\\", "/")
+    temp_path = os.path.join(
+        _user_upload_dir(current_user), f"{uuid.uuid4()}.{ext}"
+    ).replace("\\", "/")
     with open(temp_path, "wb") as f:
         f.write(image_bytes)
 
@@ -76,14 +152,18 @@ async def upload_and_identify_plant(file: UploadFile = File(...)):
         )
 
         if catalog_doc:
+            safety = integrity.resolve_safety(catalog_doc)
+            if safety["safety_verified"] is False:
+                await integrity.report_violation(catalog_doc, "species_catalog")
             humidity_str = (
                 "High (50-70%)"
                 if catalog_doc.sensitivity_level == "Sensitive"
                 else "Moderate (40-50%)"
             )
+            toxic_any = safety["is_toxic_to_pets"] or safety["is_toxic_to_children"]
             toxic_msg = (
                 f"{catalog_doc.common_name} is toxic to pets and children if ingested."
-                if catalog_doc.is_toxic_to_pets
+                if toxic_any
                 else ""
             )
 
@@ -96,7 +176,7 @@ async def upload_and_identify_plant(file: UploadFile = File(...)):
                     light=f"{catalog_doc.ideal_sunlight_hours} hrs {catalog_doc.light_type}",
                     water=f"Every {catalog_doc.base_water_days} days",
                     humidity=humidity_str,
-                    is_toxic_to_pets=catalog_doc.is_toxic_to_pets,
+                    is_toxic_to_pets=safety["is_toxic_to_pets"],
                     toxic_note=toxic_msg,
                     required_user_inputs=["height_cm", "pot_size_inches"],
                 )
@@ -139,8 +219,11 @@ async def upload_and_identify_plant(file: UploadFile = File(...)):
 @router.post("/confirm-add", status_code=201)
 async def confirm_and_add_plant(
     payload: ConfirmPlantRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
 ):
+    image_path = _require_owned_upload(payload.temp_image_path, current_user)
+
     species_info = await SpeciesCatalog.find_one(
         SpeciesCatalog.species_id == payload.selected_species_id
     )
@@ -148,6 +231,11 @@ async def confirm_and_add_plant(
         raise HTTPException(
             status_code=404, detail="Selected species not found in catalog."
         )
+
+    # The catalog record's safety flags must verify before we copy them to a plant.
+    catalog_safety = integrity.resolve_safety(species_info)
+    if catalog_safety["safety_verified"] is False:
+        await integrity.report_violation(species_info, "species_catalog")
 
     now = datetime.now(timezone.utc)
     checkup_days = 7 if species_info.sensitivity_level == "Sensitive" else 30
@@ -181,9 +269,10 @@ async def confirm_and_add_plant(
         nickname=payload.nickname or species_info.common_name,
         height_cm=payload.height_cm,
         pot_size_inches=payload.pot_size_inches,
-        image_url=payload.temp_image_path.replace("\\", "/"),
+        image_url=image_path,
         sensitivity_level=species_info.sensitivity_level,
-        is_toxic_to_pets=species_info.is_toxic_to_pets,
+        is_toxic_to_pets=catalog_safety["is_toxic_to_pets"],
+        is_toxic_to_children=catalog_safety["is_toxic_to_children"],
         ideal_sunlight_hours=species_info.ideal_sunlight_hours,
         recommended_fertilizer=species_info.recommended_fertilizer,
         health_status="Thriving",
@@ -192,6 +281,16 @@ async def confirm_and_add_plant(
             "season": season,
             "seasonal_advice": placement_advice,
             "coordinates": None,
+            **(
+                {"window_azimuth_deg": payload.window_azimuth_deg}
+                if payload.window_azimuth_deg is not None
+                else {}
+            ),
+            **(
+                {"sun_elevation_deg": payload.sun_elevation_deg}
+                if payload.sun_elevation_deg is not None
+                else {}
+            ),
         },
         current_room=payload.current_room,
         water_interval_days=water_days,
@@ -212,14 +311,21 @@ async def confirm_and_add_plant(
         ],
     )
 
+    # Sign the (owner-bound) safety flags before they are persisted
+    integrity.sign_safety(new_plant, owner_user_id=new_plant.user_id)
     await new_plant.insert()
+    await audit_log(
+        "PLANT_CREATED", actor=current_user, resource_type="plant",
+        resource_id=str(new_plant.id), request=request,
+        details={"species_id": payload.selected_species_id},
+    )
 
     return {
         "plant_id": str(new_plant.id),
         "common_name": new_plant.common_name,
         "toxicity_warning": (
             "Keep off floor level (Toxic to pets/kids)"
-            if new_plant.is_toxic_to_pets
+            if (new_plant.is_toxic_to_pets or new_plant.is_toxic_to_children)
             else "Pet-safe"
         ),
         "placement_suggestion": placement_advice,
@@ -244,15 +350,60 @@ async def get_my_plants(current_user: User = Depends(get_current_user)):
 
 @router.get("/{plant_id}")
 async def get_single_plant(
-    plant_id: PydanticObjectId,
+    plant_id: str,
     current_user: User = Depends(get_current_user),
 ):
-    plant = await UserPlant.get(plant_id)
-    if not plant or str(plant.user_id) != str(current_user.id):
-        raise HTTPException(
-            status_code=404, detail="Plant not found in your inventory."
-        )
+    plant = await get_owned_plant(plant_id, current_user)
+    plant_data = serialize_plant(plant)
+    if plant_data.get("safety_verified") is False:
+        await integrity.report_violation(plant, "user_plant")
+    return plant_data
 
+
+@router.get("/{plant_id}/photo")
+async def get_plant_photo(
+    plant_id: str,
+    checkup_index: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
+):
+    """Serve a plant photo, only to the plant's owner."""
+    plant = await get_owned_plant(plant_id, current_user)
+
+    path = plant.image_url
+    if checkup_index is not None:
+        photos = [
+            log.get("image_url")
+            for log in plant.history_logs
+            if isinstance(log, dict) and log.get("image_url")
+        ]
+        if checkup_index < 0 or checkup_index >= len(photos):
+            raise HTTPException(status_code=404, detail="Photo not found")
+        path = photos[checkup_index]
+
+    if not path or not _is_inside(path, UPLOAD_DIR) or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Photo not found")
+    return FileResponse(path)
+
+
+@router.put("/{plant_id}/placement")
+async def update_plant_placement(
+    plant_id: str,
+    payload: PlacementUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    """Update room + solar geometry (azimuth 0-360, elevation 0-90, ...)."""
+    plant = await get_owned_plant(plant_id, current_user)
+    placement = dict(plant.placement) if isinstance(plant.placement, dict) else {}
+    placement.update(payload.model_dump(exclude_none=True))
+    plant.placement = placement
+    plant.current_room = payload.room_name
+    await plant.save()
+    await audit_log(
+        "PLANT_PLACEMENT_UPDATED", actor=current_user, resource_type="plant",
+        resource_id=str(plant.id), request=request,
+        details=payload.model_dump(exclude_none=True),
+    )
     return serialize_plant(plant)
 
 
@@ -291,22 +442,13 @@ async def diagnose_plant_health(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
 ):
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="File must be an image.")
+    plant = await get_owned_plant(plant_id, current_user)
 
-    try:
-        plant = await UserPlant.get(PydanticObjectId(plant_id))
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid plant ID format.")
-
-    if not plant or str(plant.user_id) != str(current_user.id):
-        raise HTTPException(status_code=404, detail="Plant not found in your garden.")
-
-    image_bytes = await file.read()
+    image_bytes = await _read_validated_image(file)
     ext = _safe_image_ext(file.filename)
-    checkup_path = os.path.join(UPLOAD_DIR, f"checkup_{uuid.uuid4()}.{ext}").replace(
-        "\\", "/"
-    )
+    checkup_path = os.path.join(
+        _user_upload_dir(current_user), f"checkup_{uuid.uuid4()}.{ext}"
+    ).replace("\\", "/")
     with open(checkup_path, "wb") as f:
         f.write(image_bytes)
 
@@ -374,8 +516,15 @@ async def diagnose_plant_health(
 
 
 class CompleteTaskRequest(BaseModel):
-    action_type: str  # "WATER" | "NUTRITION" | "RELOCATE"
-    notes: Optional[str] = None
+    action_type: str = Field(..., min_length=1, max_length=20)  # WATER | NUTRITION | RELOCATE
+    notes: Optional[str] = Field(default=None, max_length=300)
+
+    @field_validator("notes")
+    @classmethod
+    def _notes_clean(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and any(ord(c) < 32 and c not in "\n\t" for c in v):
+            raise ValueError("control characters are not allowed")
+        return v
 
 
 @router.post("/{plant_id}/complete-task")
@@ -384,14 +533,7 @@ async def complete_plant_task(
     payload: CompleteTaskRequest,
     current_user: User = Depends(get_current_user),
 ):
-    try:
-        oid = PydanticObjectId(plant_id)
-    except Exception:
-        raise HTTPException(status_code=404, detail="Plant not found")
-
-    plant = await UserPlant.get(oid)
-    if not plant or str(plant.user_id) != str(current_user.id):
-        raise HTTPException(status_code=404, detail="Plant not found")
+    plant = await get_owned_plant(plant_id, current_user)
 
     now = datetime.now(timezone.utc)
     action = payload.action_type.strip().upper()
@@ -426,6 +568,10 @@ async def complete_plant_task(
 
         if not isinstance(plant.placement, dict):
             plant.placement = {}
+        try:
+            target_room = validate_room_name(target_room)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         plant.placement["room_name"] = target_room
         plant.current_room = target_room
         plant.pending_relocation = None
