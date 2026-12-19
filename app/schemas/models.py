@@ -71,6 +71,8 @@ class User(Document):
     notification_prefs: Dict[str, Any] = Field(
         default_factory=lambda: dict(DEFAULT_NOTIFICATION_PREFS)
     )
+    mfa_enabled: bool = False
+    mfa_secret_enc: Optional[str] = None  # Base64 AES-256-GCM encrypted TOTP secret
 
     # Environmental & Safety Context
     gps_lat: Optional[float] = None
