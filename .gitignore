@@ -13,4 +13,12 @@ venv/
 .env
 uploads/
 app/aiFirebaseCredential.json
+
+# Encrypted Backups & DR Staging
+backups/
+restored/
+.backup_offsite/
+*.tar.gz.enc
+*.sha256
+*.manifest.json
 app/keys/

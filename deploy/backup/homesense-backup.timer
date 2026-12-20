@@ -1,0 +1,13 @@
+# Install to /etc/systemd/system/homesense-backup.timer
+# Enable with: sudo systemctl enable --now homesense-backup.timer
+[Unit]
+Description=Run HomeSense encrypted off-site backup nightly at 02:00 UTC
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+RandomizedDelaySec=5m
+Persistent=true
+Unit=homesense-backup.service
+
+[Install]
+WantedBy=timers.target

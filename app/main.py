@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse
 from app.routers import weather
 
 from app.database import init_db
+from app.middleware.rate_limiter import RateLimitMiddleware
+from app.routers import auth, notification, plants
 from app.routers import admin, auth, notification, plants
 from app.services.notifier import (
     check_and_send_plant_reminders,
@@ -91,12 +93,21 @@ cors_origins = (
 )
 allow_credentials = cors_origins != ["*"]
 
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
     allow_credentials=allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+        "X-RateLimit-Tier",
+        "X-RateLimit-Scope",
+        "Retry-After",
+    ],
 )
 
 app.include_router(auth.router)
@@ -113,3 +124,8 @@ async def health_check():
         "database": "MongoDB",
         "message": "FloraTwin AI API is running",
     }
+
+
+@app.get("/health")
+async def liveness_probe():
+    return {"status": "ok"}

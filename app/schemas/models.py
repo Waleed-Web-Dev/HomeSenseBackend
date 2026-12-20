@@ -76,8 +76,9 @@ class User(Document):
     mfa_secret_enc: Optional[str] = None  # Base64 AES-256-GCM encrypted TOTP secret
 
     # Environmental & Safety Context
-    gps_lat: Optional[float] = None
-    gps_lon: Optional[float] = None
+    # gps_lat: Optional[float] = None
+    # gps_lon: Optional[float] = None
+    gps_enc: Optional[str] = None
     city_name: Optional[str] = None
     has_pets: bool = False
     has_children: bool = False
@@ -258,6 +259,7 @@ class ConfirmPlantRequest(BaseModel):
         if any(ord(c) < 32 for c in v):
             raise ValueError("invalid nickname")
         return v or None
+
 
 
 class HistoryLogEntry(BaseModel):

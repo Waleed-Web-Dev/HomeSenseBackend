@@ -1,0 +1,21 @@
+# Install to /etc/systemd/system/homesense-backup.service
+[Unit]
+Description=HomeSense Nightly AES-256-GCM / SHA-256 Encrypted Off-Site Backup
+After=network-online.target mongod.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/homesense/HomeSenseBackend
+EnvironmentFile=-/etc/homesense/backup.env
+ExecStart=/opt/homesense/HomeSenseBackend/deploy/backup/run-nightly-backup.sh
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/homesense /var/log /var/lock /opt/homesense/HomeSenseBackend/uploads
+TimeoutStartSec=1800
+
+[Install]
+WantedBy=multi-user.target
