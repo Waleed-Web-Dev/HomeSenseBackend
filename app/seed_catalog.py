@@ -2,6 +2,7 @@ import json
 import asyncio
 from app.database import init_db  # Adjust import path if database.py is in root
 from app.schemas.models import SpeciesCatalog
+from app.services.integrity import sign_safety
 
 
 async def seed():
@@ -16,6 +17,8 @@ async def seed():
     await SpeciesCatalog.delete_all()
 
     docs = [SpeciesCatalog(**item) for item in species_data]
+    for doc in docs:
+        sign_safety(doc)  # SHA-256 + ECDSA over the toxicity / child-safety flags
     await SpeciesCatalog.insert_many(docs)
 
     print(f"Successfully seeded {len(docs)} species into `species_catalog` via Beanie!")

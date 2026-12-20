@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 import pymongo
 from beanie import Document, Indexed
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from app.services.privacy import truncate_coord as _truncate_coord
 
 
 DEFAULT_NOTIFICATION_PREFS: Dict[str, Any] = {
@@ -71,6 +72,8 @@ class User(Document):
     notification_prefs: Dict[str, Any] = Field(
         default_factory=lambda: dict(DEFAULT_NOTIFICATION_PREFS)
     )
+    mfa_enabled: bool = False
+    mfa_secret_enc: Optional[str] = None  # Base64 AES-256-GCM encrypted TOTP secret
 
     # Environmental & Safety Context
     gps_lat: Optional[float] = None
@@ -79,6 +82,19 @@ class User(Document):
     has_pets: bool = False
     has_children: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    # --- Access control ---
+    role: str = "user"  # "user" | "admin"
+
+    # --- Multi-factor authentication (TOTP) ---
+    mfa_enabled: bool = False
+    mfa_secret_enc: Optional[str] = None  # Fernet-encrypted base32 secret
+    mfa_backup_code_hashes: List[str] = Field(default_factory=list)
+    mfa_last_used_step: Optional[int] = None  # TOTP replay protection
+
+    # --- Brute-force protection ---
+    failed_login_count: int = 0
+    locked_until: Optional[datetime] = None
 
     @field_validator("notification_prefs", mode="before")
     @classmethod
@@ -100,6 +116,15 @@ class SpeciesCatalog(Document):
     base_water_days: int
     base_nutrition_days: int
     recommended_fertilizer: str
+
+    # Child-safety flag. None means "same as is_toxic_to_pets" (legacy behaviour:
+    # the app has always described toxicity as "pets and children").
+    is_toxic_to_children: Optional[bool] = None
+
+    # Tamper-evidence for the safety flags (SHA-256 digest + ECDSA P-256 signature)
+    safety_sha256: Optional[str] = None
+    safety_signature: Optional[str] = None
+    safety_key_id: Optional[str] = None
 
     class Settings:
         name = "species_catalog"
@@ -133,8 +158,46 @@ class UserPlant(Document):
     history_logs: List[Dict[str, Any]] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+    is_toxic_to_children: Optional[bool] = None
+    safety_sha256: Optional[str] = None
+    safety_signature: Optional[str] = None
+    safety_key_id: Optional[str] = None
+
     class Settings:
         name = "user_plants"
+        indexes = [
+            pymongo.IndexModel([("user_id", pymongo.ASCENDING)]),
+        ]
+
+
+class AuditLog(Document):
+    """Append-only, hash-chained, ECDSA-signed audit trail.
+
+    entry_hash = SHA256(prev_hash || canonical_json(entry fields))
+    Altering, deleting or re-ordering any row breaks every later hash.
+    """
+
+    seq: int
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    actor_id: Optional[str] = None
+    actor_role: Optional[str] = None
+    action: str
+    resource_type: Optional[str] = None
+    resource_id: Optional[str] = None
+    outcome: str = "success"  # success | denied | failure
+    ip: Optional[str] = None
+    details: Dict[str, Any] = Field(default_factory=dict)
+    prev_hash: str
+    entry_hash: str
+    signature: Optional[str] = None
+    key_id: Optional[str] = None
+
+    class Settings:
+        name = "audit_logs"
+        indexes = [
+            pymongo.IndexModel([("seq", pymongo.ASCENDING)], unique=True),
+            pymongo.IndexModel([("actor_id", pymongo.ASCENDING)]),
+        ]
 
 
 # --- Request / Response Pydantic Schemas for the Router ---
@@ -160,14 +223,41 @@ class IdentificationResponse(BaseModel):
 
 
 class ConfirmPlantRequest(BaseModel):
-    selected_species_id: str
-    nickname: Optional[str] = None
-    height_cm: float
-    pot_size_inches: float
-    current_room: str
-    temp_image_path: str
-    gps_lat: Optional[float] = None
-    gps_lon: Optional[float] = None
+    selected_species_id: str = Field(..., min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_\-]+$")
+    nickname: Optional[str] = Field(default=None, max_length=60)
+    height_cm: float = Field(..., gt=0.0, le=1000.0)
+    pot_size_inches: float = Field(..., gt=0.0, le=100.0)
+    current_room: str = Field(..., min_length=1, max_length=60)
+    temp_image_path: str = Field(..., min_length=1, max_length=300)
+    gps_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    gps_lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    # Optional solar geometry (validated ranges)
+    window_azimuth_deg: Optional[float] = Field(default=None, ge=0.0, lt=360.0)
+    sun_elevation_deg: Optional[float] = Field(default=None, ge=0.0, le=90.0)
+
+    @field_validator("gps_lat", "gps_lon", mode="after")
+    @classmethod
+    def _truncate_gps(cls, value: Optional[float]) -> Optional[float]:
+        # Privacy: accept/store only ~1 km precision, whatever the client sent.
+        return _truncate_coord(value)
+
+    @field_validator("current_room")
+    @classmethod
+    def _validate_room(cls, v: str) -> str:
+        v = v.strip()
+        if not v or any(ord(c) < 32 for c in v):
+            raise ValueError("invalid room name")
+        return v
+
+    @field_validator("nickname")
+    @classmethod
+    def _validate_nickname(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if any(ord(c) < 32 for c in v):
+            raise ValueError("invalid nickname")
+        return v or None
 
 
 class HistoryLogEntry(BaseModel):

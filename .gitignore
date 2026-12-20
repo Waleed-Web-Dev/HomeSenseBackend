@@ -21,3 +21,4 @@ restored/
 *.tar.gz.enc
 *.sha256
 *.manifest.json
+app/keys/
