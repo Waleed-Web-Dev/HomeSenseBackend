@@ -1,111 +1,52 @@
-# Phase 4: Beginner Implementation Guide
+# Phase 4: Beginner Guide to Nginx Rate Limits
 
-This guide covers the availability protections that remain in Phase 4:
-application rate limiting and Nginx. Host firewall, Fail2ban, backup, and
-restore systems are not part of this version.
+This guide covers the Phase 4 rate limits that remain: Nginx edge controls.
+FastAPI rate-limiting middleware, host firewall rules, Fail2ban, and backup
+and restore features are not part of this version.
 
-## What you are implementing
+## Basic terms
 
-The project already contains the application rate limiter and Linux deployment
-templates. Your job is to test the Python code, then configure and verify the
-Linux server components.
+- **Nginx:** a web server that receives public requests and forwards them to
+  the application.
+- **Rate limit:** the maximum number of requests allowed during a time period.
+- **HTTP 429:** the server is telling the caller to slow down.
+- **Burst:** a small number of extra requests allowed temporarily.
+- **Connection limit:** the maximum number of simultaneous connections.
+- **FastAPI:** the Python application framework behind the API. It does not
+  apply a second rate limit in this version.
 
-In everyday terms:
+## Step 1 - Find the Nginx configuration
 
-- **Rate limit:** a cap on how many requests are allowed within a period.
-- **HTTP 429:** the server is telling a caller to slow down.
-- **Nginx:** the public front door in front of the Python API.
-- **Redis:** an optional shared counter store when multiple API workers run.
+The files are:
 
-## Step 1 - Open the project in PowerShell
+- `deploy/nginx/nginx.conf`: defines the rate-limit zones.
+- `deploy/nginx/conf.d/homesense.conf`: connects limits to API routes and
+  contains the example host and TLS settings.
 
-Open PowerShell in the repository folder:
+The route limits are based on source IP address. Examples include:
 
-```powershell
-Set-Location "D:\University\Semester Three\CS 353 Information Security\Semester Project\HomeSenseBackend"
-git status --short
-python --version
-```
+- Login/signup: 5 requests per minute, with a burst of 3.
+- Image analysis: 10 requests per minute, with a burst of 4.
+- Raycasting: 6 requests per minute, with a burst of 2.
+- Other routes: 10 requests per second, with a burst of 20.
 
-The repository does not have a root `requirements.txt` or `pyproject.toml`.
-Use the Python environment already configured for the project in VS Code or
-follow the dependency setup provided by your project team. Do not install a
-guessed set of packages.
+When a limit is exceeded, Nginx responds with HTTP `429`.
 
-If the project already uses a virtual environment, activate it:
+## Step 2 - Prepare the Linux server configuration
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
+You can inspect and edit these files on Windows. Actual Nginx validation and
+deployment must happen on the Linux server.
 
-## Step 2 - Run the application rate-limit tests
+Before deploying:
 
-These commands work on Windows and Linux when run from the project root:
+1. Replace `api.homesense.example.com` with your real API hostname.
+2. Set certificate and private-key paths that exist on the server.
+3. Back up the server's existing Nginx configuration.
+4. Confirm FastAPI is running at the upstream address expected by Nginx.
 
-```powershell
-python -m py_compile app\main.py app\middleware\__init__.py app\middleware\rate_limiter.py
-python -m pytest -v tests\test_phase4_rate_limiting.py
-```
+## Step 3 - Install and validate Nginx (Linux)
 
-Expected result: eight tests pass. They check user/IP rate counting, login
-limits, trusted proxy behavior, health-check exemptions, concurrency caps,
-and cleanup of old counters.
-
-If a test fails because a Python package is missing, use the project's
-approved dependency setup. Do not count a failed run as successful evidence.
-
-## Step 3 - Optional local API check
-
-If the API's dependencies and environment are configured, start it on the
-local computer:
-
-```powershell
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-Open another PowerShell window and check the health route:
-
-```powershell
-Invoke-WebRequest -Uri "http://127.0.0.1:8000/health" -UseBasicParsing
-```
-
-The health endpoint should respond with HTTP 200 and is exempt from rate
-limits. A repeated-login demonstration is optional; use a local test account
-only, and do not send repeated login attempts to a production service.
-
-For local development, leave `TRUST_PROXY_HEADERS=false`. Only enable proxy
-header trust after Nginx is in front of FastAPI and the public cannot connect
-directly to port `8000`.
-
-## Step 4 - Configure rate-limit settings
-
-The example values are in [`.env.example`](../.env.example). The main settings
-to understand are:
-
-- `RATE_LIMIT_ENABLED`: turns the application limiter on or off.
-- `RL_AUTH_LIMIT` and `RL_AUTH_WINDOW_SECONDS`: login/signup limit.
-- `RL_INFERENCE_LIMIT` and `RL_INFERENCE_WINDOW_SECONDS`: image-analysis
-  limit.
-- `RL_RAYCAST_LIMIT` and `RL_RAYCAST_WINDOW_SECONDS`: raycasting limit.
-- `TRUST_PROXY_HEADERS` and `TRUSTED_PROXY_CIDRS`: control which proxy IP
-  information the application trusts.
-- `REDIS_URL`: optional Redis address for a multi-worker deployment.
-
-Do not place secrets in `.env.example` or commit them to Git.
-
-## Step 5 - Deploy Nginx on Linux
-
-The following are Linux commands. Do not run them in Windows PowerShell.
-
-Before installation:
-
-1. Replace the example hostname and TLS certificate paths in
-   `deploy/nginx/conf.d/homesense.conf`.
-2. Back up the host's current Nginx configuration.
-3. Confirm the application is listening on the expected local address and
-   port.
-
-Install and validate:
+Run these commands in a Linux shell:
 
 ```bash
 sudo cp deploy/nginx/nginx.conf /etc/nginx/nginx.conf
@@ -114,23 +55,25 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-`sudo nginx -t` checks the configuration. Only reload when the check succeeds.
+`nginx -t` checks whether the configuration can be loaded. Reload only if the
+test succeeds.
 
-## Step 6 - Verify Nginx on Linux
+## Step 4 - Test in a safe environment
 
-After Nginx passes `sudo nginx -t` and has been reloaded, test route limits
-using a staging API domain that you own or are authorized to test. Do not send
-repeated test requests to an unrelated service.
+Use a staging server that you own or are authorized to test:
 
-## Completion checklist
+1. Request the health route and confirm it responds.
+2. Send requests to a limited route at a controlled rate.
+3. Confirm an excess request receives HTTP `429`.
+4. Confirm the response includes `Retry-After`.
+5. Check the Nginx logs for the expected request and limit status.
 
-- [ ] The rate-limit tests pass on Windows or Linux.
-- [ ] The real hostname and TLS paths are set on the Linux server.
-- [ ] Nginx configuration passes `sudo nginx -t`.
-- [ ] Proxy headers are trusted only from the configured Nginx network.
+Do not test against an unrelated service or repeatedly submit login attempts
+to a production account.
 
-## What this guide does not cover
+## What this repository does not provide
 
-This guide does not include host firewall configuration, Fail2ban, automated
-backups, off-site copies, backup scheduling, or database/file restore
-procedures. Those components have been removed from this Phase 4 scope.
+This version has no FastAPI rate limiter, rate-limit-specific Python tests,
+host firewall configuration, Fail2ban rules, automated backup, or restore
+system. Host or cloud network rules must separately control direct access to
+internal service ports.
