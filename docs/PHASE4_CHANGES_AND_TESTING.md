@@ -5,6 +5,38 @@
 > **Commit:** `b7eefff` (`26 files changed, 3067 insertions(+), 2 deletions(-)`)  
 > **Companion Quick Runbook:** [`docs/PHASE4_AVAILABILITY_DR.md`](PHASE4_AVAILABILITY_DR.md)
 
+## Beginner's Guide: What This Document Is Saying
+
+If you are new to servers or security, start with these ideas:
+
+- **A request** is a message a client sends to the API, such as a login attempt.
+- **Rate limiting** means allowing only a set number of requests in a period.
+  An HTTP `429` response means the caller sent too many.
+- **Nginx** is the public front door. It can stop excessive traffic before it
+  reaches the Python application.
+- **FastAPI middleware** is an additional check inside the application that
+  runs before a request reaches its route.
+- **A firewall** controls which network ports can be reached from outside.
+  Database and internal-service ports should not be public.
+- **Fail2ban** reads server logs and can temporarily block an IP address after
+  repeated suspicious activity.
+- **Encryption** hides backup contents unless the correct key is available.
+  **Checksums** are file fingerprints that help detect damage or tampering.
+- **Disaster recovery** is the process for getting the service and its data
+  back after a serious failure.
+- **RTO** is the recovery-time target. The target here is 15 minutes; it is not
+  a guarantee until measured in a realistic recovery drill.
+
+The project code and templates are already present. The Windows steps in this
+document are for Python tests and local sample backups. Nginx, UFW/nftables,
+Fail2ban, cron, and systemd commands are for the Linux server. Do not paste
+Linux commands into PowerShell.
+
+For the beginner step-by-step workflow, use
+[`PHASE4_IMPLEMENTATION_GUIDE.md`](PHASE4_IMPLEMENTATION_GUIDE.md). For a
+ready-to-read presentation script, use
+[`PHASE4_PRESENTATION_DIALOGUE.md`](PHASE4_PRESENTATION_DIALOGUE.md).
+
 ---
 
 ## Table of Contents
@@ -35,15 +67,26 @@
 
 ## 1. Overview of Phase 4 Objectives
 
-Phase 4 hardens the **Availability** and **Disaster Recovery** pillars of the CIA triad for `HomeSenseBackend`:
+In simple terms, Phase 4 helps keep the service running during excessive
+traffic and gives the team a safer way to recover data after a failure. In
+security terminology, these are **Availability** and **Disaster Recovery**.
+
+The CIA triad means **Confidentiality, Integrity, and Availability**:
+confidentiality protects data from being read by the wrong people, integrity
+helps detect unwanted changes, and availability keeps the service usable.
+Phase 4 mainly works on availability and recovery, while backup encryption and
+checksums also help protect confidentiality and integrity.
 
 1. **Two-Tier Rate Limiting & Firewall/IPS**
-   - **Tier 1 (Edge):** Nginx `limit_req_zone` and `limit_conn_zone` rules throttle floods before they ever reach Python/Uvicorn, block common scanner paths, and harden TLS & HTTP headers.
-   - **Tier 2 (Application):** FastAPI middleware enforces verified **per-JWT-user** (or safe per-IP fallback) sliding-window quotas and **concurrency caps** to protect CPU/GPU-heavy endpoints (ML image inference and raycasting) and authentication routes.
-   - **Firewall & IPS:** UFW and `nftables` lock down internal ports (`8000`, `27017`, `8200`, `6379`) to loopback/internal traffic only, while Fail2ban jails progressively ban abusive IPs.
+   - **Tier 1 (Edge):** Nginx is the public front door. It limits excessive requests and connections before they reach the Python API.
+   - **Tier 2 (Application):** FastAPI checks requests again. It counts requests by verified user when possible, otherwise by IP address. It also limits how many expensive image-analysis or raycasting jobs can run at once.
+   - **Firewall & IPS:** A firewall keeps internal service ports private. Fail2ban watches logs and can block addresses that repeatedly behave suspiciously.
 2. **Automated Nightly Encrypted Off-Site Backups & Sub-15-Min RTO**
-   - Nightly scheduled backups archive MongoDB (`mongodump`) and uploaded plant images (plus optional `ml_weights/`), encrypt them using **chunked AES-256-GCM** with **SHA-256** integrity manifests (and optional HMAC-SHA256 signing), replicate off-site (`s3`, `rclone`, or `local`), and prune expired backups safely.
-   - Automated restore tooling validates every integrity gate, blocks Tar-Slip path traversal, measures wall-clock **RTO against a 900-second (15-minute) target**, and supports non-destructive `--verify-only` DR drills.
+   - The backup task collects the database and selected files, encrypts them, records checksums, and copies them to separate storage.
+   - The restore task checks the backup before restoring. A `--verify-only` run checks it without replacing the live database.
+
+The 15-minute RTO is a **target**, not a proven production result until a
+realistic recovery drill has been completed and timed.
 
 ---
 
@@ -138,6 +181,9 @@ flowchart LR
 
 ### 4.1 Tier 1 — Nginx Edge Rate Limiting & Hardening
 
+**Beginner explanation:** Nginx is the public entrance to the server. It can
+reject too many requests before they use the Python API's resources.
+
 Configured in `deploy/nginx/nginx.conf` and `deploy/nginx/conf.d/homesense.conf`:
 
 - **Memory-bounded IP zones:** Uses `$binary_remote_addr` (`10m` per zone, storing ~160k IP states) with `limit_req_status 429` and `limit_conn_status 429`.
@@ -150,6 +196,12 @@ Configured in `deploy/nginx/nginx.conf` and `deploy/nginx/conf.d/homesense.conf`
 - **Custom JSON `429` response:** Returns structured JSON with `Retry-After: 10` and `X-RateLimit-Tier: nginx-edge`.
 
 ### 4.2 Tier 2 — FastAPI Per-User / Per-IP Rate Limiter
+
+**Beginner explanation:** this is the second request check, inside the
+application. A JWT is a signed login token. The middleware trusts the user ID
+only after checking the token; otherwise it counts by network address (IP).
+A sliding window means it counts recent requests over a moving time period,
+not just requests since a fixed clock time.
 
 Implemented in `app/middleware/rate_limiter.py` and registered in `app/main.py` **before** `CORSMiddleware` (Starlette runs middleware LIFO, so `CORSMiddleware` wraps `RateLimitMiddleware` and attaches CORS headers even on `429` rejections):
 
@@ -173,6 +225,10 @@ Implemented in `app/middleware/rate_limiter.py` and registered in `app/main.py` 
 
 ### 4.3 Rate Limit Tier Matrix
 
+Read each limit as "allowed requests / time window." For example, `5 / 60s`
+means five requests per minute. A concurrency cap is different: it limits how
+many requests may be running at the same time.
+
 | Tier | Nginx Zone | Nginx Rate (Burst / Conn) | FastAPI Tier 2 Limit | Concurrency Cap | Matched Routes |
 | --- | --- | --- | --- | --- | --- |
 | `auth` | `auth_strict` | `5r/m` (burst `3`, conn `5`) | `5 / 60s` (**IP-only**) | — | `POST /auth/login`, `POST /auth/signup` |
@@ -184,6 +240,10 @@ Implemented in `app/middleware/rate_limiter.py` and registered in `app/main.py` 
 | `exempt` | — | Unlimited (`/health`) | Exempt | — | `GET /`, `GET /health`, docs, `OPTIONS` |
 
 ### 4.4 Host Firewall (UFW & nftables)
+
+**Beginner explanation:** a firewall is like a list of allowed doors into the
+server. Public visitors should reach the website through ports 80/443, not
+connect directly to the API, database, Vault, or Redis ports.
 
 Both `deploy/firewall/ufw-setup.sh` (easy Ubuntu/Debian setup) and `deploy/firewall/nftables.conf` (advanced alternative with dynamic flood sets) enforce the same port policy:
 
@@ -201,6 +261,11 @@ Both `deploy/firewall/ufw-setup.sh` (easy Ubuntu/Debian setup) and `deploy/firew
 
 ### 4.5 Intrusion Prevention System (Fail2ban)
 
+**Beginner explanation:** Fail2ban watches the web-server logs. A jail is one
+rule that says what behavior to look for and how long to block the matching
+address. The table shows each rule's log source, observation period,
+trigger-count, and starting ban duration.
+
 Configured in `deploy/firewall/fail2ban/jail.d/homesense.local` using `banaction = nftables-multiport` and progressive ban scaling (`bantime.increment = true`, `bantime.factor = 2`, `bantime.maxtime = 24h`). Private/loopback subnets are ignored to prevent self-lockout.
 
 | Jail Name | Log Source | Window (`findtime`) | Threshold (`maxretry`) | Initial Ban (`bantime`) | Detects |
@@ -211,6 +276,12 @@ Configured in `deploy/firewall/fail2ban/jail.d/homesense.local` using `banaction
 | `homesense-heavy-abuse` | `homesense_access.log` | `3m` | `8` | `1h` | Repeated `429` or `413` on inference & raycasting endpoints |
 
 ### 4.6 Automated Nightly AES-256-GCM / SHA-256 Backups
+
+**Beginner explanation:** each night, the backup job collects selected data,
+encrypts it, creates file fingerprints, and copies it to another storage
+location. AES-GCM encrypts and detects changes; SHA-256 fingerprints help
+identify missing or changed files. The encryption key is needed to recover the
+data.
 
 Implemented in `scripts/backup/crypto_utils.py` and `scripts/backup/backup.py`, scheduled nightly at **`02:00 UTC`** via systemd timer (recommended) or cron.
 
@@ -246,6 +317,11 @@ Implemented in `scripts/backup/crypto_utils.py` and `scripts/backup/backup.py`, 
 - **Locking & permissions:** `run-nightly-backup.sh` uses `flock` to prevent overlapping jobs, `umask 077` for owner-only files, cleans up temporary plaintext staging dirs on exit, and optionally runs a `--verify-only` drill after every backup.
 
 ### 4.7 Automated Restore & Sub-15-Minute RTO
+
+**Beginner explanation:** restore means checking a backup and using it to
+recover files or the database. RTO means Recovery Time Objective: here, the
+goal is to finish recovery within 15 minutes. A target is not a measured result
+until a realistic recovery has been timed.
 
 Implemented in `scripts/backup/restore.py` and `deploy/backup/run-restore.sh`:
 
@@ -307,7 +383,10 @@ All added to `.env.example`:
 
 ### 6.1 Automated Test Suite (Windows & Linux)
 
-Runs cleanly without MongoDB, Vault, Redis, or Nginx:
+These Python checks are suitable for Windows or Linux and do not require a
+running MongoDB, Vault, Redis, or Nginx service. Run them from the repository
+root in a Python environment that already has the project and test
+dependencies:
 
 ```powershell
 # Syntax check all modified/added Python modules
@@ -323,49 +402,29 @@ python -m pytest -v tests/test_phase4_rate_limiting.py tests/test_phase4_backups
 
 ### 6.2 Manual Encrypted Backup, Restore & Tamper Test (PowerShell)
 
-```powershell
-# 1. Generate a temporary 256-bit AES key (never commit this)
-$env:BACKUP_ENCRYPTION_KEY = python -c "from scripts.backup.crypto_utils import generate_raw_key_b64; print(generate_raw_key_b64())"
+For beginners, follow the safer Windows walkthrough in
+[`PHASE4_IMPLEMENTATION_GUIDE.md`](PHASE4_IMPLEMENTATION_GUIDE.md), Phase 3.
+It creates a uniquely named temporary folder and uses a temporary key, so it
+does not overwrite a real backup. The walkthrough also has a tamper test that
+changes only a copy of the test archive.
 
-# 2. Run encrypted backup with local off-site replication (--skip-db if MongoDB isn't running)
-python -m scripts.backup.backup `
-  --skip-db `
-  --output-dir .\backups `
-  --offsite-backend local `
-  --offsite-target .\.backup_offsite `
-  --no-vault
+Important terms:
 
-# 3. Verify encrypted artifacts were created
-Get-ChildItem .\backups, .\.backup_offsite
-
-# 4. Run a non-destructive DR verification drill (confirm "rto_met": true)
-python -m scripts.backup.restore `
-  --latest `
-  --backup-dir .\.backup_offsite `
-  --verify-only `
-  --no-vault
-
-# 5. Full restore into .\restored
-python -m scripts.backup.restore `
-  --latest `
-  --backup-dir .\.backup_offsite `
-  --output-dir .\restored `
-  --no-vault
-
-# 6. Tamper test — flip 1 bit and confirm restore rejects with SHA-256 error (exit code 1)
-$enc = (Get-ChildItem .\backups\*.tar.gz.enc | Select-Object -First 1).FullName
-$bytes = [System.IO.File]::ReadAllBytes($enc)
-$bytes[-1] = $bytes[-1] -bxor 1
-[System.IO.File]::WriteAllBytes($enc, $bytes)
-python -m scripts.backup.restore --backup-file $enc --verify-only --no-vault
-
-# 7. Cleanup temporary test directories
-Remove-Item -Recurse -Force .\backups, .\.backup_offsite, .\restored
-```
+- `--skip-db` means "do not try to connect to MongoDB." Use it for a local
+  sample-file demonstration when MongoDB is not running.
+- `--verify-only` checks the backup without restoring the database or
+  replacing files.
+- A full database restore can overwrite data. Do not use it against a
+  production or personal database for a classroom demonstration.
+- Never share or commit the encryption key. The temporary test key is not a
+  production key.
 
 ### 6.3 Live Tier 2 API Rate-Limit Test (PowerShell)
 
-Once the backend is running (`uvicorn app.main:app --port 8000` with Vault + MongoDB configured):
+This is optional. It requires the API and its required local services to be
+configured and running. Use a local test instance and a test account only;
+repeated login attempts can trigger the configured limit. Do not run this
+against a production service or another person's account.
 
 ```powershell
 # Expect requests 1-5 to be processed and request 6 to return HTTP 429 + Retry-After
@@ -431,6 +490,11 @@ print("All Fail2ban regex checks passed!")
 
 ### 6.5 Tier 1 Nginx, Firewall & Fail2ban Checks (Linux Server)
 
+These commands must be run on your own Linux server, not in Windows
+PowerShell. The HTTP probes should only target a server you own or have
+permission to test. Review firewall rules carefully before applying them;
+incorrect rules can block your SSH access.
+
 ```bash
 # 1. Nginx configuration validation & reload
 sudo cp deploy/nginx/nginx.conf /etc/nginx/nginx.conf
@@ -460,6 +524,11 @@ sudo fail2ban-client status homesense-nginx-limit-req
 
 ### 6.6 Nightly Backup Service & Full DR Drill (Linux Server)
 
+These commands also run on Linux. A verify-only drill is the safe first check.
+The full restore wrapper can run `mongorestore --drop`, which may replace
+database contents. Run a full restore only in an approved staging or recovery
+environment after confirming its target.
+
 ```bash
 # Install systemd service & nightly timer (02:00 UTC)
 sudo cp deploy/backup/homesense-backup.service deploy/backup/homesense-backup.timer /etc/systemd/system/
@@ -481,6 +550,10 @@ sudo bash deploy/backup/run-restore.sh --backup-file homesense_backup_<TIMESTAMP
 ---
 
 ## 7. Implementation & Deployment Checklist
+
+The checked boxes describe work already added to the repository. The
+unchecked boxes are deployment tasks that still need environment-specific
+configuration and verification.
 
 - [x] Tier 2 FastAPI `RateLimitMiddleware` implemented and wired into `app/main.py`
 - [x] `GET /health` liveness endpoint added and exempted from throttling

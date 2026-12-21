@@ -2,7 +2,49 @@
 
 This document covers deployment, verification, and incident-response procedures for the Phase 4 controls added to **HomeSenseBackend (FloraTwin AI)**.
 
+## Start Here: Plain-English Summary
+
+Phase 4 adds two kinds of protection:
+
+1. **Keep the API available:** slow down a caller that sends too many requests,
+   limit simultaneous expensive work, and block direct public access to
+   internal services.
+2. **Recover safely after data loss:** make encrypted backups, copy them away
+   from the application server, and check them before restoring.
+
+The code and configuration files are already in the repository. This document
+describes how the pieces fit together and how to deploy them. Since you are
+working on Windows, you can run the Python tests and local backup demo there.
+The Nginx, firewall, Fail2ban, and scheduled-backup instructions below are for
+the production **Linux server**, not Windows PowerShell.
+
+For a step-by-step Windows walkthrough, see
+[`PHASE4_IMPLEMENTATION_GUIDE.md`](PHASE4_IMPLEMENTATION_GUIDE.md). For a
+presentation script, see
+[`PHASE4_PRESENTATION_DIALOGUE.md`](PHASE4_PRESENTATION_DIALOGUE.md).
+
+### Words used in this document
+
+| Word | Meaning |
+| --- | --- |
+| API | The part of the application that receives requests from the client. |
+| Rate limit | A maximum number of requests allowed during a time period. |
+| `429` | The HTTP response code meaning "too many requests." |
+| Nginx | A front-door web server that receives public web traffic before the API. |
+| Firewall | A set of rules controlling which network connections can reach the server. |
+| Fail2ban | A Linux tool that blocks IP addresses after repeated suspicious activity. |
+| Backup | A protected copy of data that can be used to recover after a failure. |
+| Off-site | Stored somewhere separate from the application server. |
+| AES-256-GCM | Encryption that hides backup contents and detects changes to them. |
+| SHA-256 checksum | A fingerprint used to notice if a file has changed or been damaged. |
+| RTO | Recovery Time Objective: the maximum recovery time we aim to meet. Here the target is 15 minutes. |
+
 ## Architecture Overview
+
+The diagram shows the request path from the internet to the API. The firewall
+and Nginx are the public-facing layers. MongoDB, Vault, and Redis are internal
+services. The backup path is separate: it makes an encrypted copy and sends it
+to off-site storage so it can be checked and restored later.
 
 ```mermaid
 flowchart LR
@@ -18,9 +60,19 @@ flowchart LR
 
 ## 1. Two-Tier Rate Limiting
 
+**In plain English:** requests are checked twice. Nginx checks them at the
+public entrance. FastAPI checks them again inside the application. This gives
+an early traffic filter and a second check that understands application routes
+and authenticated users.
+
 ### Tier 1 — Nginx Edge (`deploy/nginx/`)
-- `deploy/nginx/nginx.conf` defines per-IP `limit_req_zone` and `limit_conn_zone` buckets and returns HTTP `429` with JSON bodies and `Retry-After`.
-- `deploy/nginx/conf.d/homesense.conf` maps route classes, enforces TLS 1.2/1.3, tightens upload sizes/timeouts, adds security headers, and blocks scanner paths (`.env`, `.git`, `wp-admin`, traversal sequences).
+- `deploy/nginx/nginx.conf` sets request and simultaneous-connection limits per IP address. If a caller exceeds a limit, Nginx returns HTTP `429` and a `Retry-After` header.
+- `deploy/nginx/conf.d/homesense.conf` applies stricter rules to selected routes, requires secure HTTPS settings, limits upload sizes and waiting times, adds browser security headers, and blocks common automated scans.
+
+The table below gives the limits for each route group. For example,
+`5 / 60s` means at most five requests in one minute at the FastAPI layer.
+`2/user` means no more than two matching expensive requests can run at the
+same time for one user. A dash means no separate simultaneous-request cap.
 
 | Tier | Nginx Zone | Nginx Rate (Burst) | FastAPI Tier 2 Limit | Concurrency Cap | Routes |
 | --- | --- | --- | --- | --- | --- |
@@ -33,29 +85,48 @@ flowchart LR
 | Health | Exempt | Unlimited | Exempt | — | `GET /`, `GET /health` |
 
 ### Tier 2 — FastAPI Middleware (`app/middleware/rate_limiter.py`)
-- Registered inside `app/main.py` before `CORSMiddleware` so even `429` responses carry CORS headers and expose `X-RateLimit-*` / `Retry-After`.
-- **Per-user isolation**: Extracts `sub` only after verifying JWT signature & expiration (`HS256` / `SECRET_KEY`). Invalid or forged tokens fall back to the caller IP bucket.
-- **Anti-spoofing**: Honors `X-Forwarded-For` / `X-Real-IP` only when `TRUST_PROXY_HEADERS=true` **and** the peer socket is within `TRUSTED_PROXY_CIDRS` (walks right-to-left to the first untrusted IP).
-- **Horizontal scaling**: Set `REDIS_URL=redis://127.0.0.1:6379/0` to switch from bounded in-memory sliding windows to atomic Redis Lua scripts.
-- **SIEM / IPS logging**: Emits structured JSON warning logs (`event: rate_limit_rejected`) on `429` and concurrency rejections, hashing user identifiers with SHA-256.
+- FastAPI is the Python web framework used by the API. Middleware is code that checks requests before they reach a route.
+- If a valid login token identifies a user, most limits are counted separately for that user. An invalid token does not create a new identity; the caller is counted by IP address instead.
+- Login and signup are always counted by IP address. This helps slow password-guessing attempts.
+- The API trusts forwarded client-IP headers only when explicitly configured to trust the proxy that sent them. Otherwise, a caller could fake those headers.
+- Without Redis, limits are kept in the memory of one application process. If several API workers are running, Redis is needed to share those counters between them.
+- When a request is rejected, the application writes a structured security log. It hashes user identifiers to avoid putting the actual identifier in that log.
 
-### Deployment Commands (Linux)
+`CORSMiddleware` is the part that adds browser cross-origin response headers.
+The middleware order is arranged so a rate-limit response can still include
+those headers.
+
+### Deploy Nginx (Linux server only)
+
+These are Linux shell commands. Do not paste them into Windows PowerShell.
+Before copying, replace example domain and certificate paths in the Nginx
+configuration and preserve any existing server configuration.
+
 ```bash
 sudo cp deploy/nginx/nginx.conf /etc/nginx/nginx.conf
 sudo cp deploy/nginx/conf.d/homesense.conf /etc/nginx/conf.d/homesense.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
-> Set `TRUST_PROXY_HEADERS=true` in the backend environment only when Nginx sits in front of FastAPI and port `8000` is blocked from direct external traffic.
+`nginx -t` checks the configuration. Reload only if that check succeeds.
+Set `TRUST_PROXY_HEADERS=true` in the backend environment only after Nginx is
+in front of FastAPI and outside users cannot connect directly to port `8000`.
 
 ## 2. Firewall & IPS Rules (`deploy/firewall/`)
 
-- **UFW**: `sudo bash deploy/firewall/ufw-setup.sh --dry-run` (remove `--dry-run` to apply). Default-deny incoming, rate-limits SSH (`22/tcp`), permits only `80/tcp` and `443/tcp`, and explicitly denies direct external access to `8000` (FastAPI), `27017` (MongoDB), `8200` (Vault), and `6379` (Redis).
-- **nftables** (alternative): `sudo nft -c -f deploy/firewall/nftables.conf` validates syntax; provides dynamic per-source connection flood guards on `80/443` and SSH plus ICMP rate limiting.
-- **Fail2ban IPS** (`deploy/firewall/fail2ban/`): Progressive banning (`bantime.increment = true`, up to `24h`) across four jails:
+- **Firewall in simple terms:** it decides which network ports can be reached. The supplied rules allow public web traffic but keep the API and data services private.
+- **UFW:** a common Linux firewall tool. Run `sudo bash deploy/firewall/ufw-setup.sh --dry-run` to preview. Remove `--dry-run` only when ready to apply. The rules limit SSH and deny public access to ports `8000` (API), `27017` (MongoDB), `8200` (Vault), and `6379` (Redis).
+- **nftables:** an alternative Linux firewall system. Do not enable both firewall configurations without understanding how they interact. `sudo nft -c -f deploy/firewall/nftables.conf` checks the rules without applying them.
+- **Fail2ban:** watches server logs and temporarily blocks IP addresses that repeatedly trigger suspicious events. A jail is a named set of detection rules. These four jails watch:
   - `homesense-nginx-limit-req`: repeated `429` / `limit_req` rejections
   - `homesense-nginx-badbots`: dotfile, admin panel, and traversal probes
   - `homesense-auth-bruteforce`: repeated `401`/`429` on `/auth/login` or `/auth/signup`
   - `homesense-heavy-abuse`: abusive bursts against inference & raycasting endpoints
+
+Check that SSH access will remain available before applying firewall rules.
+Keep an existing server session open and ensure console access is available;
+incorrect rules can lock you out.
+
+The following commands are for a Linux server:
 
 ```bash
 sudo cp deploy/firewall/fail2ban/jail.d/homesense.local /etc/fail2ban/jail.d/
@@ -65,22 +136,29 @@ sudo fail2ban-client -t && sudo systemctl reload fail2ban
 
 ## 3. Nightly Off-Site Encrypted Backups & Sub-15-Minute RTO
 
+**In plain English:** on a schedule, the backup tool gathers selected data,
+compresses it, encrypts it, creates checksums, and copies it to a separate
+storage location. During recovery, it checks the files before it decrypts or
+restores them.
+
 ### Cryptographic Design (`scripts/backup/crypto_utils.py`)
-- **Confidentiality & Authenticity**: Chunked **AES-256-GCM** (4 MiB chunks) with per-chunk derived nonces and authenticated headers/final-chunk flags (`AAD`), preventing bit-flips, chunk reordering, swaps, and truncation.
-- **Key Management**: Accepts a 32-byte raw key (`BACKUP_ENCRYPTION_KEY`, base64/hex) or passphrase via Scrypt (`BACKUP_ENCRYPTION_PASSPHRASE`), resolved from environment or HashiCorp Vault (`secret/aiProj`). Never hardcode keys in source control.
-- **Integrity Chain**:
-  1. Per-file SHA-256 digests inside `<id>.manifest.json`.
-  2. Plaintext `.tar.gz` SHA-256 digest inside manifest.
-  3. Encrypted `.tar.gz.enc` SHA-256 digest inside manifest **and** `<id>.sha256` sidecar (`sha256sum -c` compatible).
-  4. Optional HMAC-SHA256 manifest signature (`BACKUP_SIGNING_KEY`, or raw AES key when used).
+- **AES-256-GCM:** encrypts the backup and checks that encrypted data has not been changed. Large backups are processed in 4 MiB chunks to keep memory use manageable.
+- **Encryption key:** supplied through `BACKUP_ENCRYPTION_KEY`, a passphrase in `BACKUP_ENCRYPTION_PASSPHRASE`, or the configured Vault lookup. The key must not be committed to Git. Losing the key means the backup cannot be decrypted.
+- **Checksums:** SHA-256 creates a fingerprint of a file. The restore tool compares fingerprints at several stages to detect missing or changed files.
+- **Manifest:** a JSON description of the backup, including which files it contains and their fingerprints. An optional HMAC signature helps confirm that the manifest itself has not been changed.
 
 ### Generate a Backup Key
 ```bash
 python -c "from scripts.backup.crypto_utils import generate_raw_key_b64; print(generate_raw_key_b64())"
 ```
-Store the output in HashiCorp Vault under `BACKUP_ENCRYPTION_KEY` (and keep an offline recovery copy in a password manager/escrow).
+This command prints a secret key. Use it only when setting up production
+backups. Store the key in HashiCorp Vault and keep a separate offline recovery
+copy in an approved password manager or escrow. Never commit the printed key.
 
 ### Schedule Nightly Backups (02:00 UTC)
+
+These scheduling instructions are for Linux. A systemd timer or cron starts
+the backup automatically; they are not Windows Task Scheduler instructions.
 - **systemd timer** (recommended):
   ```bash
   sudo cp deploy/backup/homesense-backup.service deploy/backup/homesense-backup.timer /etc/systemd/system/
@@ -94,11 +172,19 @@ Store the output in HashiCorp Vault under `BACKUP_ENCRYPTION_KEY` (and keep an o
   ```
 
 Supported off-site backends (`BACKUP_OFFSITE_BACKEND`):
-- `s3` (AWS S3 / Cloudflare R2 / MinIO via `aws` CLI or `boto3`, with server-side `AES256`)
-- `rclone` (any configured remote with `--checksum`)
-- `local` (NFS/NAS/mounted off-site volume with post-copy SHA-256 verification)
+- `s3`: compatible object storage, such as AWS S3, configured with credentials.
+- `rclone`: a remote destination configured in rclone.
+- `local`: a mounted separate drive, NFS, or NAS that can be reached by the server.
+
+For a classroom Windows demo, `local` can point to a temporary test folder. That
+proves the local backup flow only; it is not a real off-site or cloud backup.
 
 ### Disaster Recovery Runbook (Target RTO: ≤ 15 Minutes / 900s)
+
+RTO means the maximum time the system aims to take to recover. The timings
+below are estimates, not a guarantee. A real production recovery drill must
+measure the complete process using the actual server, network, backup size,
+and database.
 
 | Phase | Target Time | Action |
 | --- | --- | --- |
@@ -109,12 +195,17 @@ Supported off-site backends (`BACKUP_OFFSITE_BACKEND`):
 | 5. `mongorestore` & smoke test | ~2–5 min | Restore MongoDB archive & probe `/health` |
 | **Total RTO** | **~6–11 min** | **≤ 15 min SLA (900s)** |
 
-Run a non-destructive DR verification drill (does not overwrite live files or DB):
+Run a non-destructive verification drill on the Linux server. It checks the
+latest backup without restoring live files or the database:
+
 ```bash
 sudo bash deploy/backup/run-restore.sh --latest --verify-only
 ```
 
-Execute a full recovery from off-site storage:
+Only during an approved recovery or staging test, perform a full recovery from
+off-site storage. The full wrapper can restore MongoDB with `--drop`, which
+may replace existing database contents. Verify the destination before running:
+
 ```bash
 sudo bash deploy/backup/run-restore.sh --backup-file homesense_backup_<TIMESTAMP>.tar.gz.enc --offsite
 ```
