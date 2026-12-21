@@ -1,123 +1,94 @@
-# Phase 4 Presentation: Beginner-Friendly Dialogue
+# Phase 4 Presentation: Local Nginx Demo
 
-This script describes the Phase 4 Nginx request and
-simultaneous-connection limits. It does not claim that a server has been
-deployed or tested unless you have actually done that.
+This script demonstrates the local Windows setup: FastAPI runs on the PC and
+Nginx runs in Docker Desktop, with rate limits applied before requests reach
+the API.
 
-## Before the presentation
+## Before presenting
 
-Decide which proof you really have:
+1. Start Docker Desktop.
+2. Start FastAPI in one PowerShell window.
+3. Start the persistent Nginx container using the
+   [implementation guide](PHASE4_IMPLEMENTATION_GUIDE.md).
+4. Check `http://127.0.0.1:8080/health`.
+5. Run the guide's controlled test and keep its output available to show.
 
-- **Repository/configuration only:** you can show where the limit is
-  configured, but call it a configuration template, not a live test.
-- **Linux staging validation:** you can also show successful `sudo nginx -t`
-  output and a controlled request that receives HTTP 429.
+## Source map
 
-The actual Nginx validation commands run on Linux, not in ordinary Windows
-PowerShell. Never send a burst test to a server you do not own or have
-permission to test.
+- [`nginx.conf`](../deploy/nginx/nginx.conf) defines rate zones and the
+  `host.docker.internal:8000` FastAPI upstream.
+- [`homesense.conf`](../deploy/nginx/conf.d/homesense.conf) maps URL routes
+  to limits and formats the 429 response.
+- [`app/main.py`](../app/main.py#L95) exposes response headers for browser
+  clients through CORS.
 
-## Source map to open before presenting
-
-- [Rate zones in `nginx.conf`](../deploy/nginx/nginx.conf#L62): these define
-  the rates and identify the client by the IP Nginx sees.
-- [Connection zones and 429 status](../deploy/nginx/nginx.conf#L80): these
-  define connection counters and the error status used for excess traffic.
-- [Server connection cap and error response](../deploy/nginx/conf.d/homesense.conf#L53):
-  this sets a connection cap and adds the retry headers to a 429.
-- [Route rules in `homesense.conf`](../deploy/nginx/conf.d/homesense.conf#L93):
-  this applies the right zone to each route.
-- [FastAPI CORS setup](../app/main.py#L95): this lets browser code read
-  selected response headers.
-
-## Suggested presentation
+## Dialogue
 
 ### Opening
 
 **Presenter:**
-"Hello. I am presenting the availability control retained for Phase 4 in
-HomeSenseBackend: Nginx rate limiting. Nginx sits in front of the Python API
-and checks incoming requests before forwarding them."
+"I am demonstrating the Phase 4 availability control locally. Uvicorn runs
+the FastAPI application on this Windows PC. Nginx runs in Docker Desktop and
+checks requests before forwarding them to FastAPI."
 
-### Explain it simply
-
-**Presenter:**
-"A rate limit is a rule that says how quickly requests can arrive. For
-example, the login route has a stricter limit than ordinary routes because
-login attempts should not be sent continuously at a high rate."
-
-"Nginx counts requests by the IP address it sees. If the limit is exceeded,
-it sends HTTP 429, which means 'Too Many Requests.' The response tells the
-client to wait using the Retry-After header."
-
-"A burst is a small allowance for short spikes. It is not unlimited extra
-traffic. The connection limit is separate: it caps how many connections can
-be active at the same time."
-
-### Show the source code
-
-**[Open `deploy/nginx/nginx.conf` around the rate-zone declarations.]**
+### Explain the request path
 
 **Presenter:**
-"This file declares named counters. The general zone is 10 requests per
-second per IP. Separate zones have stricter or different rates for login,
-image analysis, raycasting, weather, and the test-notification route."
+"I send requests to `http://127.0.0.1:8080`. Docker forwards them to Nginx.
+Nginx checks the URL-specific request limit, and if a request is allowed it
+forwards it to FastAPI at port 8000."
 
-**[Open `deploy/nginx/conf.d/homesense.conf` around the location rules.]**
+"If the request rate is too high, Nginx replies with HTTP 429, meaning 'Too
+Many Requests.' The response includes a Retry-After header."
 
-**Presenter:**
-"This second file maps URL routes to those counters. For example, login uses
-the authentication zone, and image uploads use the image-analysis zone.
-The `/health` route is exempt from the request-rate rules so monitoring can
-check the service, but the server's general connection cap still applies."
+### Show the config
 
-### Show proof you actually have
-
-#### If you have a Linux staging server
-
-**[Show successful output from `sudo nginx -t`. Then show the controlled
-staging request results, including an HTTP 429 and the response headers.]**
+**[Open `deploy/nginx/nginx.conf` and point to the named rate zones.]**
 
 **Presenter:**
-"I checked the active Nginx configuration on the staging server. Then I sent
-a controlled batch of requests to the harmless root health route. The
-requests that exceeded the configured limit received HTTP 429 and the
-Retry-After header. This proves the behavior on this staging setup; it does
-not by itself prove every production deployment is configured the same way."
+"This file defines the request rates, such as 10 requests per second for
+general routes and 5 per minute for login and signup."
 
-#### If you only have the repository
-
-**[Show the two Nginx configuration files. Do not show a fabricated response
-or claim that Nginx ran.]**
+**[Open `deploy/nginx/conf.d/homesense.conf` and point to the route rules.]**
 
 **Presenter:**
-"I can show the Nginx configuration template and explain how it applies the
-limits. I have not validated it on a live Linux Nginx server, so I am not
-claiming a live 429 demonstration."
+"This file connects each route group to its rate zone. For example, login
+uses the authentication limit, and the general rule applies to other routes.
+The health route is available for checking the local API."
+
+### Show the running demo
+
+**[Show Docker Desktop or `docker ps`, then run `curl.exe -i
+http://127.0.0.1:8080/health`. Show the controlled test output with HTTP 429
+responses and, if available, the `Retry-After` header.]**
+
+**Presenter:**
+"The health request shows Nginx can reach FastAPI. In the controlled test,
+Nginx returned HTTP 429 after the request limit was exceeded. This demonstrates
+the behavior on this local PC."
 
 ### Closing
 
 **Presenter:**
-"To summarize, Nginx applies route-specific request and connection limits
-before traffic reaches FastAPI. When a request exceeds the configured
-allowance, Nginx can return HTTP 429. Thank you."
+"To summarize, Nginx runs locally in Docker Desktop, applies route-specific
+request limits, and forwards allowed traffic to the FastAPI application.
+Thank you."
 
-## Likely questions and simple answers
+## Likely questions
 
 **What does HTTP 429 mean?**
-"The server is telling the client that it sent too many requests too quickly."
+"The client sent more requests than the configured limit allows."
 
-**What is a burst?**
-"A small temporary allowance for a short spike above the average rate."
+**Where is the Nginx container available?**
+"On this PC at `http://127.0.0.1:8080`."
 
-**Does the Nginx file prove the server is protected?**
-"No. It proves the repository contains a configuration template. The active
-server must be configured, validated, and tested."
+**What is `host.docker.internal`?**
+"It is the Docker Desktop name Nginx uses to reach the Windows host, where
+Uvicorn is listening on port 8000."
 
-**Does it stop every denial-of-service attack?**
-"No. These per-IP rules can control some excessive request patterns. They are
-not a complete defense against distributed attacks."
+**Does Nginx start when Uvicorn starts?**
+"No. They are separate processes. Docker Desktop runs the Nginx container;
+Uvicorn runs the FastAPI application."
 
-**What if several people share one public IP?**
-"They may share the same Nginx rate counter because the current rules are
-keyed by IP address."
+**Does this local demo use HTTPS?**
+"No. It uses HTTP on localhost for a local demonstration."

@@ -1,165 +1,136 @@
-# Phase 4: Changes and Testing
+# Phase 4: Local Nginx Changes and Testing
 
 ## Purpose
 
-This document describes the Phase 4 Nginx edge controls and how to validate
-them. Because the feature is configured in Nginx, Python syntax checks alone
-cannot prove that a server is enforcing the rules.
+This document describes the local Windows demonstration setup: FastAPI runs
+on the Windows host, while Nginx runs in Docker Desktop and forwards requests
+to the API.
 
-## Implemented controls
+## Configuration map
 
-- Nginx request limits keyed by client IP.
-- Nginx simultaneous-connection limits.
-- HTTP `429` responses with a `Retry-After` header when a request is limited.
-- HTTPS, response headers, and scanner-path handling in the server template.
-
-The files are templates to adapt for the target server. Their presence in
-the repository does not show that they are active on a deployed server.
-
-## Source map
-
-| File | What to look at |
+| File | Purpose |
 | --- | --- |
-| [`deploy/nginx/nginx.conf`](../deploy/nginx/nginx.conf#L62) | Named request-rate zones, keyed using the connecting IP. Connection zones and 429 status are at [lines 80-85](../deploy/nginx/nginx.conf#L80). |
-| [`deploy/nginx/conf.d/homesense.conf`](../deploy/nginx/conf.d/homesense.conf#L53) | Server-level connection cap and custom 429 response; route-specific rules begin at [line 93](../deploy/nginx/conf.d/homesense.conf#L93). |
-| [`app/main.py`](../app/main.py#L95) | FastAPI's CORS configuration exposes the Nginx response headers to browser clients. |
+| [`deploy/nginx/nginx.conf`](../deploy/nginx/nginx.conf) | Defines the route-rate zones and connection zones, logs to the container console, and points Nginx to `host.docker.internal:8000`. |
+| [`deploy/nginx/conf.d/homesense.conf`](../deploy/nginx/conf.d/homesense.conf) | Listens on HTTP inside the container, applies per-route rules, proxies requests, and formats 429 responses. |
+| [`app/main.py`](../app/main.py#L95) | Exposes Nginx response headers to browser code through CORS. |
+| [`PHASE4_IMPLEMENTATION_GUIDE.md`](PHASE4_IMPLEMENTATION_GUIDE.md) | Step-by-step Windows, Docker, persistent-container, and demonstration commands. |
 
-## Checks you can do on Windows
+## Start-up check
 
-These steps help you inspect the repository. They do **not** validate a live
-Linux Nginx deployment.
-
-1. Open PowerShell in the repository:
-
-   ```powershell
-   Set-Location 'D:\University\Semester Three\CS 353 Information Security\Semester Project\HomeSenseBackend'
-   ```
-
-2. Read the zone definitions and route rules:
+1. Open Docker Desktop and wait for it to report that its engine is running.
+2. Start the FastAPI app from the repository root:
 
    ```powershell
-   Get-Content .\deploy\nginx\nginx.conf
-   Get-Content .\deploy\nginx\conf.d\homesense.conf
+   python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
    ```
 
-3. Review the FastAPI CORS configuration:
+3. From another PowerShell window, validate the Nginx config in the Docker
+   image. Run these commands from the repository root:
 
    ```powershell
-   Select-String -Path .\app\main.py -Pattern 'expose_headers|Retry-After|X-RateLimit-Tier'
+   $nginxConfig = (Resolve-Path .\deploy\nginx\nginx.conf).Path
+   $siteConfig = (Resolve-Path .\deploy\nginx\conf.d\homesense.conf).Path
+   docker run --rm `
+     --mount "type=bind,source=$nginxConfig,target=/etc/nginx/nginx.conf,readonly" `
+     --mount "type=bind,source=$siteConfig,target=/etc/nginx/conf.d/default.conf,readonly" `
+     nginx:alpine nginx -t
    ```
 
-   This shows which response headers browser code is allowed to read.
+   Continue only if Nginx reports that the syntax test succeeded.
 
-4. Optionally check Python syntax for the app entry point:
+4. Start the persistent Nginx container:
 
    ```powershell
-   python -m py_compile .\app\main.py
+   docker run -d --name homesense-nginx-local `
+     --restart unless-stopped `
+     -p 127.0.0.1:8080:80 `
+     --mount "type=bind,source=$nginxConfig,target=/etc/nginx/nginx.conf,readonly" `
+     --mount "type=bind,source=$siteConfig,target=/etc/nginx/conf.d/default.conf,readonly" `
+     nginx:alpine
    ```
 
-   A successful command prints no error. This check does not test Nginx.
+   The config files stay in the repository and are mounted read-only into the
+   container. The Nginx host port is published on local loopback only.
 
-## Live validation on a Linux staging server
+## Verify the request path
 
-Only run requests against a server that you own or have explicit permission
-to test. Use staging rather than production, especially when testing
-authentication, notifications, or expensive image-analysis routes.
+Run this in PowerShell:
 
-### 1. Check Nginx configuration
-
-After safely adapting the templates to the host's existing Nginx layout, run:
-
-```bash
-sudo nginx -t
+```powershell
+curl.exe -i http://127.0.0.1:8080/health
 ```
 
-Continue only if this reports that the syntax is successful. If it reports an
-error, read the file name and line number in the output, fix the configuration,
-and run the check again. Do not reload a configuration that fails this test.
+The health response should come through Nginx from FastAPI. If it fails,
+check that Uvicorn is running on port 8000 and that the Nginx container is
+running:
 
-### 2. Reload the validated configuration
-
-```bash
-sudo systemctl reload nginx
+```powershell
+docker ps --filter name=homesense-nginx-local
+docker logs --tail 50 homesense-nginx-local
 ```
 
-Reload asks the existing Nginx process to use its updated configuration. It
-does not intentionally stop the service, but a successful reload is not
-itself proof that the rate limit was triggered.
+## Demonstrate HTTP 429
 
-### 3. Check basic availability
+Use the harmless root route (`/`) to test the general request zone. This
+PowerShell command uses Python's standard library to send 60 concurrent
+requests:
 
-Set `BASE_URL` to your staging API hostname:
+```powershell
+@'
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
-```bash
-BASE_URL="https://your-staging-api.example.com"
-curl -i "$BASE_URL/health"
+def hit(_):
+    try:
+        with urlopen("http://127.0.0.1:8080/", timeout=10) as response:
+            return response.status
+    except HTTPError as error:
+        return error.code
+
+with ThreadPoolExecutor(max_workers=10) as pool:
+    statuses = list(pool.map(hit, range(60)))
+
+print("HTTP 200 responses:", statuses.count(200))
+print("HTTP 429 responses:", statuses.count(429))
+'@ | python -
 ```
 
-Expect a successful HTTP response if the Nginx route and FastAPI health
-endpoint are available. `/health` is exempt from the request-rate zones in
-this template, so use `/` for the general rate-limit demonstration.
+One or more 429 responses show that the local Nginx instance rejected excess
+requests in this test. The exact counts can vary with timing. A 429 response
+should include `Retry-After: 10` and `X-RateLimit-Tier: nginx-edge`.
 
-### 4. Trigger the general limit in staging
+## Restart and stop
 
-The root path `/` uses the general zone (`10` requests per second with a
-burst of `20`). The following sends a batch to the harmless root health
-endpoint, with no more than 10 requests running at once. This stays below the
-general 20-connection cap so the test is more likely to demonstrate the
-request-rate rule rather than the connection rule. It is not a universal
-exact-count test: network speed, Nginx settings, and timing affect the result.
+Docker Desktop can restart the Nginx container automatically because it was
+created with `--restart unless-stopped`. Enable **Start Docker Desktop when
+you sign in to Windows** in Docker Desktop settings for startup after sign-in.
 
-```bash
-seq 1 60 | xargs -n 1 -P 10 sh -c 'curl -sS -o /dev/null -w "%{http_code}\n" "$1"' _ "$BASE_URL/"
+```powershell
+docker restart homesense-nginx-local
+docker stop homesense-nginx-local
+docker start homesense-nginx-local
 ```
 
-Look for one or more `429` status codes among the output. If every request is
-successful, do not claim the test passed: confirm you tested the correct
-staging Nginx instance and that the route uses the expected configuration,
-then repeat a controlled test.
+Uvicorn is a separate process and must also be running for requests to reach
+the application. If a config file changes, validate and restart Nginx:
 
-To inspect response headers, issue a request while the test is still
-triggering the limit:
-
-```bash
-curl -i "$BASE_URL/"
+```powershell
+docker run --rm `
+  --mount "type=bind,source=$nginxConfig,target=/etc/nginx/nginx.conf,readonly" `
+  --mount "type=bind,source=$siteConfig,target=/etc/nginx/conf.d/default.conf,readonly" `
+  nginx:alpine nginx -t
+docker restart homesense-nginx-local
 ```
 
-For a rejected request, look for `HTTP/1.1 429` (or `HTTP/2 429`),
-`Retry-After: 10`, and `X-RateLimit-Tier: nginx-edge`. The next request may be
-allowed if enough time has passed for the rate counter to recover.
+## Evidence for a demonstration
 
-### 5. Inspect logs
+Show evidence gathered on the local PC:
 
-The template writes access logs under `/var/log/nginx/`. For example:
+1. The route zones in `nginx.conf` and route matching in `homesense.conf`.
+2. Successful `nginx -t` output from the Docker command.
+3. A successful response from `http://127.0.0.1:8080/health`.
+4. HTTP 429 counts and response headers from the controlled `/` test.
+5. Optionally, Nginx output from `docker logs homesense-nginx-local`.
 
-```bash
-sudo tail -n 50 /var/log/nginx/homesense_access.log
-sudo tail -n 50 /var/log/nginx/homesense_security.log
-```
-
-The access log includes the request status. The log formats also record the
-Nginx request-limit status. A rejected request-rate check is typically logged
-as `REJECTED` in the `limit_req_status` field (shown as `lr` in the standard
-access log). Log file names can differ if the host uses a different Nginx
-layout.
-
-## Expected evidence
-
-| Check | Evidence to save or show | What it proves |
-| --- | --- | --- |
-| `sudo nginx -t` succeeds | Terminal output showing successful syntax test | Nginx can parse the active configuration at that moment. |
-| Health request succeeds | `curl -i` response for `/health` | Nginx can reach the health route. |
-| Controlled `/` test returns 429 | Status output from the staging request batch | The tested Nginx instance rejected excess requests under that test. |
-| 429 headers are present | Response headers showing `Retry-After` and `X-RateLimit-Tier` | The custom throttling response was returned. |
-| Logs show the test | Relevant access-log lines | Nginx recorded the requests and statuses. |
-
-Keep the evidence truthful: screenshots of configuration files show
-implementation intent, while successful commands and live responses show
-runtime behavior. Do not describe a template as a deployed control.
-
-## Windows validation notes
-
-Ordinary Windows PowerShell cannot run the Linux service commands
-`systemctl` and `sudo nginx -t`. You may edit and inspect the templates on
-Windows, then connect to a Linux staging host with SSH to validate the active
-configuration and observe its behavior.
+These results demonstrate behavior on this local setup.
