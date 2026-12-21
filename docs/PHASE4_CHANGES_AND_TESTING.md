@@ -2,23 +2,19 @@
 
 ## Purpose
 
-This document records what the current Phase 4 implementation contains and
-how to check it. The only Phase 4 rate limiter remaining in the repository is
-Nginx edge limiting. This is a configuration-based feature, so a Python unit
-test cannot prove that Nginx on a server is enforcing it.
+This document describes the Phase 4 Nginx edge controls and how to validate
+them. Because the feature is configured in Nginx, Python syntax checks alone
+cannot prove that a server is enforcing the rules.
 
-## Current scope
+## Implemented controls
 
-| Included in this version | Not included in this version |
-| --- | --- |
-| Nginx request limits by client IP | FastAPI rate-limiting middleware |
-| Nginx simultaneous-connection limits | FastAPI rate-limit tests |
-| Nginx 429 response and `Retry-After` header | Host firewall rules or Fail2ban |
-| Nginx configuration templates | Automated backup or restore |
+- Nginx request limits keyed by client IP.
+- Nginx simultaneous-connection limits.
+- HTTP `429` responses with a `Retry-After` header when a request is limited.
+- HTTPS, response headers, and scanner-path handling in the server template.
 
-The Nginx server template also contains HTTPS, response headers, and scanner
-path handling. These are configuration features alongside the rate limits;
-they are not evidence that a production server is deployed or protected.
+The files are templates to adapt for the target server. Their presence in
+the repository does not show that they are active on a deployed server.
 
 ## Source map
 
@@ -26,8 +22,7 @@ they are not evidence that a production server is deployed or protected.
 | --- | --- |
 | [`deploy/nginx/nginx.conf`](../deploy/nginx/nginx.conf#L62) | Named request-rate zones, keyed using the connecting IP. Connection zones and 429 status are at [lines 80-85](../deploy/nginx/nginx.conf#L80). |
 | [`deploy/nginx/conf.d/homesense.conf`](../deploy/nginx/conf.d/homesense.conf#L53) | Server-level connection cap and custom 429 response; route-specific rules begin at [line 93](../deploy/nginx/conf.d/homesense.conf#L93). |
-| [`app/main.py`](../app/main.py#L95) | FastAPI's CORS configuration exposes the Nginx response headers to browser clients. It does not install a FastAPI limiter. |
-| [`.env.example`](../.env.example) | Example app settings; no FastAPI rate-limiter or Redis limiter settings are defined here. |
+| [`app/main.py`](../app/main.py#L95) | FastAPI's CORS configuration exposes the Nginx response headers to browser clients. |
 
 ## Checks you can do on Windows
 
@@ -47,14 +42,13 @@ Linux Nginx deployment.
    Get-Content .\deploy\nginx\conf.d\homesense.conf
    ```
 
-3. Confirm the FastAPI entry point has no rate-limiter registration:
+3. Review the FastAPI CORS configuration:
 
    ```powershell
-   Select-String -Path .\app\main.py -Pattern 'RateLimitMiddleware|rate_limiter'
+   Select-String -Path .\app\main.py -Pattern 'expose_headers|Retry-After|X-RateLimit-Tier'
    ```
 
-   No output is expected. The FastAPI file still exposes response headers for
-   browser access; that is CORS behavior, not rate limiting.
+   This shows which response headers browser code is allowed to read.
 
 4. Optionally check Python syntax for the app entry point:
 
@@ -163,9 +157,9 @@ Keep the evidence truthful: screenshots of configuration files show
 implementation intent, while successful commands and live responses show
 runtime behavior. Do not describe a template as a deployed control.
 
-## Windows and test-suite limitations
+## Windows validation notes
 
 Ordinary Windows PowerShell cannot run the Linux service commands
 `systemctl` and `sudo nginx -t`. You may edit and inspect the templates on
-Windows, then connect to a Linux staging host with SSH. The repository no
-longer has a FastAPI rate-limit test file because that middleware was removed.
+Windows, then connect to a Linux staging host with SSH to validate the active
+configuration and observe its behavior.

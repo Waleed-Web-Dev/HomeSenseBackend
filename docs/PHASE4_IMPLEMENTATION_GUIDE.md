@@ -1,13 +1,13 @@
 # Phase 4: Beginner Implementation Guide (Windows + Linux)
 
-This guide explains how to understand and safely prepare the Phase 4 feature
-that remains: Nginx request and connection limits. You can edit the files on
-Windows, but the templates are intended to run on a Linux Nginx server.
+This guide explains how to understand and safely prepare the Phase 4 Nginx
+request and connection limits. You can edit the files on Windows, but the
+templates are intended to run on a Linux Nginx server.
 
 > **Do not copy these templates over a live server's Nginx configuration
 > without adapting them.** A server may already have important settings,
 > different paths, a different service user, or other websites. Start on a
-> staging server and make a backup first.
+> staging server and preserve copies of the current configuration files.
 
 ## 1. Understand what you are implementing
 
@@ -24,9 +24,6 @@ The current setup:
 - adds `Retry-After: 10` and `X-RateLimit-Tier: nginx-edge` to the custom 429
   response.
 
-This repository version has **no FastAPI rate limiter**. It also has no
-Phase 4 backup/restore feature, host firewall rules, or Fail2ban rules.
-
 ### The two main files
 
 | File | Beginner explanation |
@@ -36,7 +33,7 @@ Phase 4 backup/restore feature, host firewall rules, or Fail2ban rules.
 
 The app remains in
 [`app/main.py`](../app/main.py#L95). Its CORS setup lets browser code read
-selected response headers; CORS does not count or block requests.
+selected response headers.
 
 ## 2. Open and inspect the project on Windows
 
@@ -120,8 +117,9 @@ After connecting, you are typing into the **Linux shell on the remote
 server**, not PowerShell. The Linux paths and commands below are to be run
 there.
 
-Before changing Nginx, back up the active configuration. These commands create
-timestamped copies of the main file and included configuration directory:
+Before changing Nginx, preserve the active configuration. These commands
+create timestamped copies of the main file and included configuration
+directory:
 
 ```bash
 sudo cp -a /etc/nginx/nginx.conf "/etc/nginx/nginx.conf.before-phase4-$(date +%Y%m%d-%H%M%S)"
@@ -168,9 +166,8 @@ curl -i http://127.0.0.1:8000/health
 The response should come from the FastAPI app. If it fails, fix the API
 startup, bind address, port, or upstream value before debugging Nginx.
 
-Keep internal services such as FastAPI and MongoDB inaccessible to the public
-internet except through the intended network path. Nginx rate limiting does
-not itself provide host firewall rules.
+Keep internal services such as FastAPI and MongoDB accessible only through
+the intended network path.
 
 ## 8. Validate and reload Nginx
 

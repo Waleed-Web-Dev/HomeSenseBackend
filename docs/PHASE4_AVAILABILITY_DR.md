@@ -1,16 +1,13 @@
 # Phase 4: Nginx Availability Controls
 
-## What Phase 4 currently includes
+## Overview
 
-The Phase 4 control retained in this project is **Nginx request rate limiting
-and concurrent-connection limiting at the edge**. "At the edge" means the
-control runs in Nginx, before a request is forwarded to the Python API.
+Phase 4 uses **Nginx request rate limiting and concurrent-connection
+limiting at the edge**. "At the edge" means the controls run in Nginx, before
+a request is forwarded to the Python API.
 
-This is not a complete disaster-recovery (DR) system. This version does not
-include automated backups, a restore process, off-site replication, host
-firewall rules, Fail2ban, or a rate limiter inside FastAPI. The Nginx files
-also contain related server settings such as HTTPS, security headers, and
-scanner-path blocks; those do not turn this into a backup or firewall system.
+The Nginx configuration also includes HTTPS, security headers, and
+scanner-path handling.
 
 > **Important:** Files in `deploy/nginx/` are configuration templates. Their
 > presence in the repository does not prove that Nginx is installed, that
@@ -93,8 +90,7 @@ automatically trust or interpret arbitrary `X-Forwarded-For` values.
   start around [line 93](../deploy/nginx/conf.d/homesense.conf#L93).
 - [`app/main.py`](../app/main.py#L95) configures CORS and exposes the
   `Retry-After` and `X-RateLimit-Tier` response headers to browsers. CORS only
-  controls which browser code can read response headers; it does not limit
-  requests. This file does not register a FastAPI rate-limiting middleware.
+  controls which browser code can read response headers.
 
 ## Operating and validating the configuration
 
@@ -107,8 +103,8 @@ the server block in a file included by that configuration.
 
 Before enabling it, replace the example hostname and certificate paths in
 `homesense.conf`. Confirm FastAPI is reachable from Nginx at the upstream
-address, currently `127.0.0.1:8000`. Back up the existing Nginx files and test
-on staging before production.
+address, currently `127.0.0.1:8000`. Save copies of the existing Nginx files
+and test on staging before production.
 
 On the Linux host, run the configuration check and reload only if it passes:
 
@@ -121,11 +117,8 @@ sudo systemctl reload nginx
 not prove that all route limits behave as intended. A controlled staging
 request test is needed to demonstrate an actual `429`.
 
-## What is not included
+## Operational considerations
 
-- No FastAPI rate-limiting middleware or automated Phase 4 limiter test suite.
-- No host firewall configuration or Fail2ban rules.
-- No automated backup, encrypted backup, restore, or off-site replication.
 - No guarantee against distributed denial-of-service traffic.
 - No protection if clients can bypass Nginx and connect directly to internal
   application or database ports. Restrict those network paths separately in

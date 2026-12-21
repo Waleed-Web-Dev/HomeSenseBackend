@@ -1,8 +1,8 @@
 # Phase 4 Presentation: Beginner-Friendly Dialogue
 
-This script describes the Phase 4 feature still included in this version:
-Nginx request and simultaneous-connection limits. It does not claim that a
-server has been deployed or tested unless you have actually done that.
+This script describes the Phase 4 Nginx request and
+simultaneous-connection limits. It does not claim that a server has been
+deployed or tested unless you have actually done that.
 
 ## Before the presentation
 
@@ -28,7 +28,7 @@ permission to test.
 - [Route rules in `homesense.conf`](../deploy/nginx/conf.d/homesense.conf#L93):
   this applies the right zone to each route.
 - [FastAPI CORS setup](../app/main.py#L95): this lets browser code read
-  selected response headers. It is not a rate limiter.
+  selected response headers.
 
 ## Suggested presentation
 
@@ -95,14 +95,6 @@ or claim that Nginx ran.]**
 limits. I have not validated it on a live Linux Nginx server, so I am not
 claiming a live 429 demonstration."
 
-### Explain what was removed
-
-**Presenter:**
-"This project version has no second rate limiter inside FastAPI. It also
-does not include Phase 4 backups or restores, host firewall rules, or
-Fail2ban. The Nginx configuration is a template and must be adapted to a
-real server."
-
 ### Closing
 
 **Presenter:**
@@ -118,9 +110,6 @@ allowance, Nginx can return HTTP 429. Thank you."
 **What is a burst?**
 "A small temporary allowance for a short spike above the average rate."
 
-**Does FastAPI also apply a rate limit?**
-"No. In this version the rate limiter is in Nginx only."
-
 **Does the Nginx file prove the server is protected?**
 "No. It proves the repository contains a configuration template. The active
 server must be configured, validated, and tested."
@@ -132,10 +121,3 @@ not a complete defense against distributed attacks."
 **What if several people share one public IP?**
 "They may share the same Nginx rate counter because the current rules are
 keyed by IP address."
-
-**Does Nginx replace the firewall?**
-"No. The hosting environment must separately restrict direct access to
-internal application and database ports."
-
-**Where is the backup system?**
-"Backup and restore features were removed from this Phase 4 version."
