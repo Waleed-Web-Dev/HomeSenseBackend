@@ -5,7 +5,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.schemas.models import User
-from app.security import get_current_user
+from app.security import ROLE_ADMIN, get_current_user
 from app.services.notifier import run_weather_relocation_check
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
@@ -16,7 +16,7 @@ class WeatherRelocationTestRequest(BaseModel):
     temp_c: Optional[float] = Field(default=None, ge=-80.0, le=70.0)
     clouds_pct: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     daylight_hours: Optional[float] = Field(default=None, ge=0.0, le=24.0)
-    city: Optional[str] = None
+    city: Optional[str] = Field(default=None, max_length=100)
 
 
 @router.post("/test-weather-relocation")
@@ -44,6 +44,11 @@ async def trigger_weather_relocation_test(
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Mock weather overrides can only run against your own account.",
+                )
+            if getattr(current_user, "role", "user") != ROLE_ADMIN:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Global test sweeps require the admin role.",
                 )
             if os.getenv("ALLOW_GLOBAL_WEATHER_TEST", "").lower() != "true":
                 raise HTTPException(

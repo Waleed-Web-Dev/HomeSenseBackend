@@ -12,6 +12,7 @@ from app.routers import weather
 from app.database import init_db
 from app.middleware.rate_limiter import RateLimitMiddleware
 from app.routers import auth, notification, plants
+from app.routers import admin, auth, notification, plants
 from app.services.notifier import (
     check_and_send_plant_reminders,
     run_weather_relocation_check,
@@ -29,6 +30,7 @@ scheduler = AsyncIOScheduler()
 async def lifespan(app: FastAPI):
     # Initialize MongoDB + Beanie models and ML runtimes on startup
     await init_db()
+    await admin.promote_admins_from_env()
     init_species_model()
     init_disease_model()
 
@@ -111,6 +113,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(plants.router)
 app.include_router(notification.router)
+app.include_router(admin.router)
 
 app.include_router(weather.router)
 

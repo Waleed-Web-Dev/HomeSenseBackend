@@ -13,6 +13,7 @@ def _truncate_coord(value: float) -> float:
 async def get_current_weather(
     lat: float = Query(..., ge=-90, le=90),
     lon: float = Query(..., ge=-180, le=180),
+    
     units: str = Query("metric", pattern="^(metric|imperial|standard)$"),
     user=Depends(get_current_user),
 ):
