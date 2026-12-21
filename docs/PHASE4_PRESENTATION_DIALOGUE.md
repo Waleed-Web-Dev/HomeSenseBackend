@@ -12,9 +12,8 @@ From the project root in PowerShell, run:
 python -m pytest -v tests\test_phase4_rate_limiting.py
 ```
 
-Expected result: **8 passed**. Do not claim that Nginx, the firewall, or
-Fail2ban was tested in production unless you actually ran those checks on the
-Linux server.
+Expected result: **8 passed**. Do not claim that Nginx was tested in
+production unless you actually validated it on the Linux server.
 
 ## Where to find the implementation
 
@@ -39,18 +38,12 @@ the link to understand the surrounding logic.
    This is the main flow that counts requests and sends HTTP 429 when a limit
    is exceeded.
 
-### Nginx, firewall, and Fail2ban
+### Nginx edge limits
 
 - [Nginx rate zones](../deploy/nginx/nginx.conf#L62) set limits for public
   traffic.
 - [Nginx route rules](../deploy/nginx/conf.d/homesense.conf#L93) apply those
   limits to specific API routes.
-- [UFW firewall rules](../deploy/firewall/ufw-setup.sh#L34) define the default
-  inbound policy and allowed ports.
-- [nftables alternative](../deploy/firewall/nftables.conf#L27) is another
-  firewall option. Do not apply both firewall systems blindly.
-- [Fail2ban jails](../deploy/firewall/fail2ban/jail.d/homesense.local#L17)
-  define log patterns that can trigger temporary IP bans.
 
 ### Tests and settings
 
@@ -64,8 +57,8 @@ the link to understand the surrounding logic.
 
 **Presenter:**  
 "Hello. I am presenting Phase 4 of HomeSenseBackend. This version focuses on
-availability: keeping the API usable when traffic gets busy and preventing
-direct public access to internal services."
+availability: keeping the API usable when traffic gets busy by limiting
+excessive requests at the edge and inside the application."
 
 ## Explain the problem
 
@@ -88,11 +81,6 @@ and raycasting routes also have limits on how many can run at the same time.
 "If a caller exceeds a limit, the API responds with HTTP 429, which means 'too
 many requests.'"
 
-"The firewall keeps internal ports, such as the API and database ports, from
-being reached directly from the public internet. Fail2ban watches Nginx logs
-and can temporarily block an address that repeatedly triggers suspicious
-rules."
-
 ## Show the proof
 
 **[Run `python -m pytest -v tests\test_phase4_rate_limiting.py`. Show that all
@@ -103,27 +91,26 @@ eight tests pass.]**
 addresses, how it handles invalid login tokens and untrusted proxy headers,
 and whether health checks and concurrent requests behave as intended."
 
-**[If you deployed to your own Linux test server, show `sudo nginx -t` and the
-firewall/Fail2ban status. Otherwise, show the configuration files and say they
-are deployment templates, not a live production test.]**
+**[If you deployed to your own Linux test server, show `sudo nginx -t`.
+Otherwise, show the configuration files and say they are templates, not a
+live production test.]**
 
 ## Be clear about the scope
 
 **Presenter:**  
 "This version of Phase 4 covers availability controls: API rate limits, Nginx,
-firewall rules, and Fail2ban. Automated backup and restore functionality is
-not included in this version.
+but does not include host firewall configuration, Fail2ban, or automated
+backup and restore functionality.
 
-"The Python tests can run on Windows. Nginx, the Linux firewall, and Fail2ban
-must be validated on the target Linux server."
+"The Python tests can run on Windows. Nginx must be validated on the target
+Linux server."
 
 ## Closing
 
 **Presenter:**  
-"To summarize, Phase 4 adds two layers of request limiting, protects internal
-service ports with a firewall, and uses Fail2ban to respond to repeated
-suspicious traffic. The automated tests verify the application rate-limiting
-behavior. Thank you."
+"To summarize, Phase 4 adds request limits at the Nginx edge and inside the
+FastAPI application. The automated tests verify the application
+rate-limiting behavior. Thank you."
 
 ## Short answers to likely questions
 
@@ -138,9 +125,8 @@ authenticated user."
 **What is a concurrency limit?**
 "It limits how many expensive requests can be running at the same time."
 
-**Was the Linux firewall tested on Windows?**
-"No. The Python tests work on Windows, but the firewall and server deployment
-must be checked on Linux."
+**Was Nginx tested on Windows?**
+"No. The Python tests work on Windows, but Nginx must be checked on Linux."
 
 **Does this version include backup and restore?**
 "No. This version of Phase 4 is scoped to availability controls."

@@ -1,28 +1,23 @@
 # Phase 4: Availability and Deployment Guide
 
-> **Scope:** This version of Phase 4 covers API availability, rate limiting,
-> Nginx, firewall rules, and Fail2ban. Automated backups and restore tooling
-> are not included.
+> **Scope:** This version of Phase 4 covers FastAPI rate limiting and Nginx
+> edge controls. Host firewall configuration, Fail2ban, automated backups, and
+> restore tooling are not included.
 
 ## Start here
 
-The purpose of this phase is to keep the API responsive when traffic gets
-busy, and to keep internal services away from direct public access.
+The purpose of this phase is to help keep the API responsive when traffic gets
+busy by limiting excessive requests at the edge and inside the application.
 
-The protections work in layers:
+The protections work in two layers:
 
 1. **Nginx** is the public front door. It can reject excessive traffic before
    requests reach the Python application.
 2. **FastAPI middleware** checks requests again inside the application. It has
    different limits for login, image analysis, raycasting, weather, and other
    routes.
-3. **A firewall** controls which server ports outside computers can reach.
-4. **Fail2ban** watches server logs and can temporarily block IP addresses
-   that repeatedly trigger suspicious rules.
-
 This project is being worked on from Windows. The Python tests can run on
-Windows. Nginx, UFW/nftables, and Fail2ban must be installed and checked on the
-Linux server.
+Windows. Nginx must be installed and checked on the Linux server.
 
 For a step-by-step workflow, see
 [`PHASE4_IMPLEMENTATION_GUIDE.md`](PHASE4_IMPLEMENTATION_GUIDE.md). For a
@@ -41,24 +36,20 @@ presentation script, see
 | Concurrency limit | The maximum number of expensive requests allowed to run at the same time. |
 | Proxy | A server that receives a request and forwards it to another server. |
 | Redis | An optional shared store for rate counters when the API runs with multiple workers. |
-| UFW / nftables | Two alternative firewall systems for Linux. |
-| Fail2ban | A Linux tool that watches logs and temporarily blocks repeat offenders. |
 
 ## Request path
 
 The browser or client connects to Nginx. Nginx forwards permitted requests to
 FastAPI on the server. FastAPI then uses internal services such as MongoDB.
-Public traffic should not connect directly to FastAPI or MongoDB.
+This project includes Nginx configuration but does not include host firewall
+rules. In production, the host or cloud network must separately restrict
+direct access to FastAPI and MongoDB.
 
 ```mermaid
 flowchart LR
-    Client["Client / Internet"] --> FW["Linux firewall"]
-    FW -->|"80 / 443"| Nginx["Nginx: public front door"]
+    Client["Client / Internet"] --> Nginx["Nginx: public front door"]
     Nginx -->|"local connection"| API["FastAPI + rate-limit middleware"]
     API --> DB[("MongoDB: internal only")]
-    Nginx -.-> Logs["Nginx logs"]
-    Logs -.-> F2B["Fail2ban"]
-    F2B -.-> FW
 ```
 
 ## 1. Rate limits
@@ -111,52 +102,7 @@ sudo systemctl reload nginx
 Set `TRUST_PROXY_HEADERS=true` in the backend environment only after Nginx is
 forwarding requests to FastAPI and external traffic to port `8000` is blocked.
 
-## 3. Firewall and Fail2ban (Linux server only)
-
-The firewall rules allow public web traffic on ports `80` and `443`, while
-keeping service ports such as API `8000`, MongoDB `27017`, Vault `8200`, and
-Redis `6379` private.
-
-Choose **one** firewall system: UFW or nftables. Do not blindly enable both.
-Before applying firewall rules:
-
-- Confirm the server's SSH port and administrator allowlist.
-- Keep an existing SSH session open.
-- Make sure console access is available in case a rule blocks SSH.
-
-Preview UFW rules without applying them:
-
-```bash
-sudo bash deploy/firewall/ufw-setup.sh --dry-run
-```
-
-Apply UFW only after reviewing the preview and confirming SSH access will
-remain available:
-
-```bash
-sudo bash deploy/firewall/ufw-setup.sh
-sudo ufw status verbose
-```
-
-For a server that uses nftables, validate the rules before applying them:
-
-```bash
-sudo nft -c -f deploy/firewall/nftables.conf
-```
-
-Fail2ban watches Nginx logs and has separate rules for repeated rate-limit
-rejections, scanner probes, login abuse, and heavy-endpoint abuse. Its log
-paths must match the Nginx log paths on the server.
-
-```bash
-sudo cp deploy/firewall/fail2ban/jail.d/homesense.local /etc/fail2ban/jail.d/
-sudo cp deploy/firewall/fail2ban/filter.d/*.conf /etc/fail2ban/filter.d/
-sudo fail2ban-client -t
-sudo systemctl reload fail2ban
-sudo fail2ban-client status
-```
-
-## 4. Settings
+## 3. Settings
 
 The example settings are in [`.env.example`](../.env.example). Important
 rate-limit settings include:
@@ -178,7 +124,7 @@ Do not set `TRUST_PROXY_HEADERS=true` until the API is behind Nginx and direct
 public access to port `8000` is blocked. If the API uses multiple workers,
 configure Redis so each worker sees the same counters.
 
-## 5. Testing
+## 4. Testing
 
 ### Windows or Linux: automated tests
 
@@ -193,14 +139,13 @@ There are eight focused rate-limiting tests. They check user/IP separation,
 invalid-token fallback, proxy-header safety, health-check exemptions,
 concurrency limits, and memory cleanup.
 
-### Linux server: deployed controls
+### Linux server: Nginx
 
-On the Linux server, check Nginx configuration with `sudo nginx -t`, review
-the firewall status, and validate Fail2ban with `sudo fail2ban-client -t`.
+On the Linux server, check the Nginx configuration with `sudo nginx -t`.
 Test the live API only on a server you own or have permission to test.
 
 ## What this Phase 4 version does not include
 
-This Phase 4 scope does not include automated backup, off-site replication,
-or restore tooling. Existing user backup files are not part of this source
-code change and should not be deleted as a side effect.
+This Phase 4 scope includes the FastAPI rate limiter and Nginx templates only.
+It does not include host firewall rules, Fail2ban, automated backups,
+off-site replication, or restore tooling.

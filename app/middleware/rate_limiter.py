@@ -8,7 +8,7 @@ Complements Tier 1 Nginx edge limits (`limit_req_zone` / `limit_conn_zone`) with
 - Per-user and global concurrency guards on heavy compute routes
 - Sliding-window rate limiting with bounded in-memory pruning (plus optional Redis)
 - Trusted-proxy-aware `X-Forwarded-For` extraction (resistant to header spoofing)
-- Structured JSON security logging for Fail2ban / SIEM ingestion
+- Structured JSON security logging for monitoring / SIEM ingestion
 """
 
 from __future__ import annotations

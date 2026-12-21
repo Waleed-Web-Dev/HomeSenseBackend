@@ -1,9 +1,8 @@
 # Phase 4: Availability Changes and Testing
 
 > **Project:** HomeSenseBackend / FloraTwin AI
-> **Scope:** Request rate limiting, Nginx edge controls, firewall rules, and
-> Fail2ban. Automated backups and disaster-recovery backup tooling are not
-> included in this version.
+> **Scope:** FastAPI request rate limiting and Nginx edge controls. Host
+> firewall, Fail2ban, and backup/recovery tooling are not included.
 
 ## Beginner's overview
 
@@ -12,13 +11,11 @@ Phase 4 helps keep the API usable during excessive traffic:
 - Nginx is the public front door and blocks excess requests before they reach
   the Python application.
 - FastAPI checks requests again and applies route-specific limits.
-- A firewall keeps internal service ports private.
-- Fail2ban watches logs and can temporarily block repeat offenders.
 
 An HTTP `429` response means a caller sent too many requests. A concurrency
 limit controls how many expensive requests can run at once. The Windows tests
-check the Python application behavior. Nginx, firewall, and Fail2ban must be
-validated on the Linux server.
+check the Python application behavior. Nginx must be validated on the Linux
+server.
 
 For beginner steps, use
 [`PHASE4_IMPLEMENTATION_GUIDE.md`](PHASE4_IMPLEMENTATION_GUIDE.md). For a
@@ -49,32 +46,21 @@ presentation script, use
 | --- | --- |
 | `deploy/nginx/nginx.conf` | Defines request/connection limit zones and general Nginx behavior. |
 | `deploy/nginx/conf.d/homesense.conf` | Applies route-specific limits, HTTPS settings, and scanner blocking. |
-| `deploy/firewall/ufw-setup.sh` | UFW setup script with a preview mode. |
-| `deploy/firewall/nftables.conf` | Alternative firewall ruleset. |
-| `deploy/firewall/fail2ban/` | Fail2ban jail and filter files for Nginx abuse patterns. |
 
 ## 2. Request path in plain language
 
-1. The firewall allows the public web ports and blocks direct access to
-   internal service ports.
-2. Nginx receives the public request and applies its rate and connection
+1. Nginx receives the public request and applies its rate and connection
    limits.
-3. Nginx forwards allowed requests to FastAPI.
-4. FastAPI applies a second limit based on the route and, when safe, the
+2. Nginx forwards allowed requests to FastAPI.
+3. FastAPI applies a second limit based on the route and, when safe, the
    verified user's identity.
-5. Requests that exceed a limit receive `429 Too Many Requests`.
-6. Fail2ban watches Nginx logs and can block addresses that repeatedly trigger
-   configured rules.
+4. Requests that exceed a limit receive `429 Too Many Requests`.
 
 ```mermaid
 flowchart LR
-    Client["Client"] --> Firewall["Firewall"]
-    Firewall --> Nginx["Nginx edge limits"]
+    Client["Client"] --> Nginx["Nginx edge limits"]
     Nginx --> API["FastAPI rate-limit middleware"]
     API --> Routes["Application routes"]
-    Nginx -.-> Logs["Nginx logs"]
-    Logs -.-> Fail2ban["Fail2ban"]
-    Fail2ban -.-> Firewall
 ```
 
 ## 3. How the application limiter works
@@ -166,28 +152,21 @@ against production or another person's account.
 These are Linux-only deployment checks:
 
 - Run `sudo nginx -t` before reloading Nginx.
-- Preview the UFW script with `sudo bash deploy/firewall/ufw-setup.sh --dry-run`.
-- Validate nftables with `sudo nft -c -f deploy/firewall/nftables.conf` if the
-  server uses nftables instead of UFW.
-- Validate Fail2ban with `sudo fail2ban-client -t`.
-
-Do not apply both UFW and nftables without understanding the host setup. Review
-SSH access before applying firewall changes so you do not lock yourself out.
+- Test Nginx rate limits using a staging API domain you own or are authorized
+  to test.
 
 ## 6. Deployment checklist
 
 - [ ] Replace the example domain and TLS paths in the Nginx configuration.
 - [ ] Test Nginx configuration on the Linux host before reloading it.
-- [ ] Make sure only intended web and administration ports are public.
-- [ ] Keep FastAPI port `8000` and database/service ports private.
 - [ ] Enable trusted proxy headers only behind the correctly configured Nginx
       proxy.
 - [ ] Configure Redis if the API runs in multiple worker processes.
-- [ ] Confirm Fail2ban log paths match the actual Nginx logs.
 - [ ] Run the rate-limit tests and record the result.
 
 ## Scope note
 
 This document describes the Phase 4 availability components only. It does not
-describe or provide automated backup, backup scheduling, off-site replication,
-or restore functionality.
+describe or provide host firewall configuration, intrusion-prevention
+software, automated backup, backup scheduling, off-site replication, or
+restore functionality.

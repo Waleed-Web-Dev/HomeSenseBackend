@@ -1,8 +1,8 @@
 # Phase 4: Beginner Implementation Guide
 
 This guide covers the availability protections that remain in Phase 4:
-application rate limiting, Nginx, firewall rules, and Fail2ban. The automated
-backup and restore subsystem is not part of this version.
+application rate limiting and Nginx. Host firewall, Fail2ban, backup, and
+restore systems are not part of this version.
 
 ## What you are implementing
 
@@ -15,9 +15,6 @@ In everyday terms:
 - **Rate limit:** a cap on how many requests are allowed within a period.
 - **HTTP 429:** the server is telling a caller to slow down.
 - **Nginx:** the public front door in front of the Python API.
-- **Firewall:** rules that decide which server ports can be reached.
-- **Fail2ban:** a Linux tool that watches logs and temporarily blocks
-  repeatedly suspicious addresses.
 - **Redis:** an optional shared counter store when multiple API workers run.
 
 ## Step 1 - Open the project in PowerShell
@@ -119,62 +116,21 @@ sudo systemctl reload nginx
 
 `sudo nginx -t` checks the configuration. Only reload when the check succeeds.
 
-## Step 6 - Configure the Linux firewall
+## Step 6 - Verify Nginx on Linux
 
-Use the firewall system already selected for the host. Do not blindly enable
-both UFW and nftables.
-
-Before changing firewall rules, confirm the SSH port and make sure you have
-console access. A mistake may block your remote session.
-
-To preview the UFW rules:
-
-```bash
-sudo bash deploy/firewall/ufw-setup.sh --dry-run
-```
-
-Review the preview. Only apply the rules if your SSH access will remain
-available:
-
-```bash
-sudo bash deploy/firewall/ufw-setup.sh
-sudo ufw status verbose
-```
-
-If the host uses nftables instead, validate the rules before applying them:
-
-```bash
-sudo nft -c -f deploy/firewall/nftables.conf
-```
-
-The intended policy exposes web traffic on ports 80 and 443 while keeping the
-API (8000), MongoDB (27017), Vault (8200), and Redis (6379) private.
-
-## Step 7 - Enable Fail2ban on Linux
-
-Fail2ban reads Nginx logs and applies temporary bans when a configured pattern
-repeats. Confirm the log paths in the jail file match the server.
-
-```bash
-sudo cp deploy/firewall/fail2ban/jail.d/homesense.local /etc/fail2ban/jail.d/
-sudo cp deploy/firewall/fail2ban/filter.d/*.conf /etc/fail2ban/filter.d/
-sudo fail2ban-client -t
-sudo systemctl reload fail2ban
-sudo fail2ban-client status
-```
+After Nginx passes `sudo nginx -t` and has been reloaded, test route limits
+using a staging API domain that you own or are authorized to test. Do not send
+repeated test requests to an unrelated service.
 
 ## Completion checklist
 
 - [ ] The rate-limit tests pass on Windows or Linux.
 - [ ] The real hostname and TLS paths are set on the Linux server.
 - [ ] Nginx configuration passes `sudo nginx -t`.
-- [ ] The firewall allows only intended public ports.
-- [ ] FastAPI and internal service ports are not publicly reachable.
 - [ ] Proxy headers are trusted only from the configured Nginx network.
-- [ ] Fail2ban is active and monitoring the correct Nginx logs.
 
 ## What this guide does not cover
 
-This guide does not include automated backups, off-site copies, backup
-scheduling, or database/file restore procedures. Those components have been
-removed from this Phase 4 scope.
+This guide does not include host firewall configuration, Fail2ban, automated
+backups, off-site copies, backup scheduling, or database/file restore
+procedures. Those components have been removed from this Phase 4 scope.
